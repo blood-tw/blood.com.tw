@@ -1,0 +1,15 @@
+Package {
+    name: "writer"
+    toolchain: "0.0.30"
+    entry: "writer.main"
+    src: "."
+    caps: [.Fs, .Env, .Stdio, .Clock, .Net, .Process, .Random, .Scheduler]
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+    ]
+    grants: [
+        Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
+        Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
+    ]
+}

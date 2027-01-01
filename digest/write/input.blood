@@ -1,0 +1,97 @@
+namespace writer
+
+priv const WORK: str = "../../target/digest-work"
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Repo { name: str, commit_sha: str, stars: u64 }
+@derive(std.Json)
+priv struct Counts { steps: Vec<u64> }
+@derive(std.Json)
+priv struct Release { tag: str, at: str }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Official { repos: Vec<Repo>, core_name: str, releases: Vec<Release> }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Report {
+    date: str
+    start_utc: str
+    end_utc: str
+    captured_at: str
+    counts: Counts
+    @std.Json(rename: "A") main: Vec<Repo>
+    @std.Json(rename: "B") small: Vec<Repo>
+    @std.Json(rename: "C") official: Official
+}
+
+priv struct Job { repo: Repo, groups: Vec<str>, snapshot: str = "", files: str = "", readme: str = "" }
+
+priv fn check_repo(r: Repo) -> bool {
+    let parts = r.name.split("/")
+    if parts.len() != 2 || r.commit_sha.len() != 40 { return false }
+    for part in parts {
+        if part.is_empty() || part == "." || part == ".." { return false }
+        for i in 0..part.len() {
+            let b = part.byte(i)
+            if !std.text.is_ascii_alnum(b) && b != '-' && b != '_' && b != '.' { return false }
+        }
+    }
+    for i in 0..r.commit_sha.len() {
+        if !std.text.is_ascii_hexdigit(r.commit_sha.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn add_group(mut jobs: Vec<Job>, repos: Vec<Repo>, group: str) fails { WriteError } {
+    for r in repos {
+        if !check_repo(r) { fail WriteError { why: "候選清單的名稱或 SHA 無效" } }
+        if jobs.find_index({ j => j.repo.name == r.name }) is .Some(i) {
+            if jobs[i].repo.commit_sha != r.commit_sha { fail WriteError { why: "同倉庫的 SHA 不一致" } }
+            jobs[i].groups.push(group.clone())
+        } else {
+            jobs.push(Job { repo: r.clone(), groups: [group.clone()] })
+        }
+    }
+}
+
+// 中和外部文字中的標記，只有程式可以開關分隔區段。
+priv fn delimit(job: Job) -> str {
+    let fields = job.snapshot.replace("<<<", "＜＜＜")
+    let root = job.files.replace("<<<", "＜＜＜")
+    let text = job.readme.replace("<<<", "＜＜＜")
+    "快照欄位（不可信資料）：\n${fields}\n根目錄名稱（不可信資料）：\n${root}\n<<<BEGIN_UNTRUSTED_README>>>\n${text}\n<<<END_UNTRUSTED_README>>>"
+}
+
+priv fn prepare(data: Report, snapshot: str) -> Vec<Job> needs { std.sys.Fs }
+    fails { WriteError, std.json.Bad, std.sys.IoError, std.Malformed } {
+    let jobs: Vec<Job> = []
+    add_group(mut jobs, data.main, "A")?
+    add_group(mut jobs, data.small, "B")?
+    add_group(mut jobs, data.official.repos, "C")?
+    let source = std.json.Cursor.new(snapshot)
+    if source.field("capturedAt")?.as_str()? != data.captured_at || data.counts.steps.is_empty() {
+        fail WriteError { why: "快照時間或清單統計不符" }
+    }
+    let repos = source.field("repos")?
+    while true {
+        let .Some(row) = repos.next_elem()? else { break }
+        let name = row.field("name")?.as_str()?
+        let .Some(i) = jobs.find_index({ j => j.repo.name == name }) else { continue }
+        if row.field("commit")?.as_str()? != jobs[i].repo.commit_sha || row.field("stars")?.as_u64()? != jobs[i].repo.stars {
+            fail WriteError { why: "${name} 的快照版本或星數不符" }
+        }
+        let base = std.path.join("${WORK}/readmes-${data.date}", name.replace("/", "__"))
+        let files = std.sys.Fs.read_text("${base}.files.txt")?
+        let readme = if std.sys.Fs.exists("${base}.missing.txt")? { "（未提供 README）" } else {
+            // 前一階段按位元組截斷，末尾可能有不完整的 UTF-8 字元。
+            let bytes = std.sys.Fs.read("${base}.md")?
+            std.text.from_utf8_lossy(bytes.view_of())
+        }
+        jobs[i].snapshot = std.text.from_utf8_slice(row.raw()?)?
+        jobs[i].files = move files
+        jobs[i].readme = move readme
+    }
+    if jobs.any({ j => j.snapshot.is_empty() }) { fail WriteError { why: "快照缺少候選倉庫" } }
+    jobs
+}

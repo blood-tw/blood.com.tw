@@ -1,0 +1,52 @@
+namespace writer
+
+priv fn generate(mut stats: Stats) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, http.Client }
+    fails { WriteError, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let request = std.sys.Fs.read_text("../../target/digest-request.txt")?.lines()
+    if request.len() != 2 || (try std.time.parse_date(request[1])) is .Err(_) {
+        fail WriteError { why: "請在 target/digest-request.txt 提供快照路徑和日期" }
+    }
+    let date = request[1]
+    let data = std.json.decode<Report>(std.sys.Fs.read_text("${WORK}/candidates-${date}.json")?)?
+    if data.date != date { fail WriteError { why: "候選清單日期不符" } }
+    let snapshot = std.sys.Fs.read_text(std.path.join("../..", request[0]))?
+    let jobs = prepare(data, snapshot)?
+    let config = std.json.decode<Config>(std.sys.Fs.read_text("config.json")?)?
+    let rules = std.sys.Fs.read_text("prompts/rules.txt")?
+    let evaluate_prompt = std.sys.Fs.read_text("prompts/evaluate.txt")?
+    let rank_prompt = std.sys.Fs.read_text("prompts/rank.txt")?
+    let terms = std.json.decode<Vec<Term>>(std.sys.Fs.read_text("terms.json")?)?
+    let api = Bedrock { url: endpoint(config)?, token: read_token()? }
+    defer std.text.zeroize(mut api.token)
+    let only_cached = std.sys.Env.var_non_empty("BLOOD_DIGEST_CACHE_ONLY") == .Some("1")
+    let rows = evaluate(api, "${rules}\n${evaluate_prompt}", jobs, terms, date, only_cached, mut stats)?
+    let selection = rank(api, rank_prompt, rows, mut stats)
+    let article = draft(data, rows, selection)?
+    let notes = review(date, rows, selection)
+    if article.contains(api.token) || notes.contains(api.token) {
+        fail WriteError { why: "輸出含敏感資訊，取消寫入" }
+    }
+    std.sys.write_text("${WORK}/draft-${date}.md", article)?
+    std.sys.write_text("${WORK}/review-${date}.md", notes)?
+}
+
+priv fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, http.Client } {
+    let stats = Stats {}
+    let code = try {
+        generate(mut stats)?
+        0u8
+    } catch {
+        WriteError { why } => { std.sys.Stdio.eprintln(why); 1u8 },
+        std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("讀寫失敗：${path}（${kind}）"); 1u8 },
+        std.Malformed { .. } => { std.sys.Stdio.eprintln("本機輸入的日期或編碼不合法"); 1u8 },
+        std.json.Bad { at, .. } => { std.sys.Stdio.eprintln("本機 JSON 格式錯誤：位元組 ${at}"); 1u8 },
+    }
+    std.sys.Stdio.eprintln("重用 ${stats.cached} 筆評估，Bedrock 呼叫 ${stats.calls} 次（評估 ${stats.calls - stats.ranking_calls}、排序 ${stats.ranking_calls}），失敗 ${stats.failures} 次，略過 ${stats.skipped} 個倉庫")
+    code
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, http.DnsLookup, tls.Unaudited, http.ClientFetch(http.ClientFetchConfig {}) } {
+        run()
+    }
+}

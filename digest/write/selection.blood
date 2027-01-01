@@ -1,0 +1,148 @@
+namespace writer
+
+// 排序請求只列出可比較的欄位；flags 含 README 引文，不送出。
+@derive(std.Json)
+priv struct Candidate {
+    name: str
+    stars: u64
+    what: str
+    why: str
+    limits: str
+    evidence: Rating
+    candor: Rating
+    tryable: Rating
+    hype: Rating
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Place { name: str, reason: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Ranking {
+    @std.Json(rename: "A") main: Vec<Place>
+    @std.Json(rename: "B") small: Vec<Place>
+}
+
+@derive(std.Json)
+priv struct Pool {
+    @std.Json(rename: "A") main: Vec<Candidate> = []
+    @std.Json(rename: "B") small: Vec<Candidate> = []
+}
+
+priv struct Selection {
+    picked: Vec<u64> = []
+    decisions: Vec<str> = []
+    order: Ranking
+    fallback: bool
+}
+
+priv fn total(e: Evaluation) -> i64 {
+    e.evidence.score + e.candor.score + e.tryable.score - e.hype.score
+}
+
+priv fn disqualification(row: Row) -> str {
+    if row.groups.contains("C") { return "官方動態另列" }
+    let .Some(e) = row.evaluation else { return "評估失敗" }
+    let failed: Vec<str> = []
+    if e.evidence.score < 2 { failed.push("evidence < 2") }
+    if e.hype.score > 1 { failed.push("hype > 1") }
+    if total(e) < 7 { failed.push("總分 < 7") }
+    std.text.join(failed, "、")
+}
+
+priv fn eligible(rows: Vec<Row>) -> Pool {
+    let pool = Pool {}
+    for row in rows {
+        if !disqualification(row).is_empty() { continue }
+        let .Some(e) = row.evaluation else { continue }
+        let candidate = Candidate {
+            name: row.repo.name.clone(), stars: row.repo.stars, what: e.what.clone(), why: e.why.clone(), limits: e.limits.clone(),
+            evidence: e.evidence.clone(), candor: e.candor.clone(), tryable: e.tryable.clone(), hype: e.hype.clone()
+        }
+        if row.groups.contains("A") { pool.main.push(candidate.clone()) }
+        if row.groups.contains("B") { pool.small.push(move candidate) }
+    }
+    pool
+}
+
+priv fn valid_group(order: Vec<Place>, candidates: Vec<Candidate>) -> bool {
+    if order.len() != candidates.len() { return false }
+    let remaining: Set<str> = std.Set.new()
+    for c in candidates { remaining.insert(c.name.clone()) }
+    for p in order {
+        if !remaining.remove(p.name) || !plain(p.reason) { return false }
+    }
+    remaining.is_empty()
+}
+
+priv fn valid_order(order: Ranking, pool: Pool) -> bool {
+    valid_group(order.main, pool.main) && valid_group(order.small, pool.small)
+}
+
+priv fn by_score(rows: Vec<Row>) -> Ranking {
+    let indices: Vec<u64> = []
+    let scores: Vec<i64> = []
+    for i in 0..rows.len() {
+        scores.push(match rows[i].evaluation { .Some(e) => total(e), .None => 0 })
+        if disqualification(rows[i]).is_empty() { indices.push(i) }
+    }
+    indices.sort_by { i, j =>
+        if scores[i] != scores[j] { scores[j].cmp(scores[i]) }
+        else if rows[i].repo.stars != rows[j].repo.stars { rows[j].repo.stars.cmp(rows[i].repo.stars) }
+        else { i.cmp(j) }
+    }
+    let order = Ranking { main: [], small: [] }
+    for i in indices {
+        let r = rows[i].repo
+        let place = Place { name: r.name.clone(), reason: "程式排序：${scores[i]} 分、${r.stars} 星。" }
+        if rows[i].groups.contains("A") { order.main.push(place.clone()) }
+        if rows[i].groups.contains("B") { order.small.push(move place) }
+    }
+    order
+}
+
+priv fn choose(rows: Vec<Row>, move order: Ranking, fallback: bool) -> Selection {
+    let result = Selection { order: move order, fallback: fallback }
+    for row in rows {
+        result.decisions.push(if disqualification(row).is_empty() { "" } else { "否" })
+    }
+    let owners: Set<str> = std.Set.new()
+    for group in ["A", "B"] {
+        let quota: u64 = if group == "A" { 4 } else { 1 }
+        let count: u64 = 0
+        let places = if group == "A" { result.order.main.view_of() } else { result.order.small.view_of() }
+        for p in places {
+            let .Some(i) = rows.find_index({ r => r.repo.name == p.name }) else { continue }
+            if result.picked.contains(i) { continue }
+            let owner = std.text.ascii_lower_str(p.name.split("/")[0])
+            if count < quota && owners.insert(move owner) {
+                count += 1
+                result.picked.push(i)
+                result.decisions[i] = "是（${group}）"
+                continue
+            }
+            let reason = if count == quota { "名額已滿" } else { "同一擁有者已入選" }
+            if result.decisions[i].is_empty() { result.decisions[i].push("否：") }
+            result.decisions[i].push("${group} ${reason}。")
+        }
+    }
+    result
+}
+
+priv fn rank(api: Bedrock, prompt: str, rows: Vec<Row>, mut stats: Stats) -> Selection
+    needs { http.Client, std.sys.Clock } {
+    let pool = eligible(rows)
+    if pool.main.is_empty() && pool.small.is_empty() {
+        return choose(rows, Ranking { main: [], small: [] }, false)
+    }
+    let retry = "請重新核對兩組完整名單，各組內每個名稱恰好一次，逐字保留大小寫。每筆寫一句比較理由，只輸出指定 JSON。"
+    let before = stats.calls
+    let answer = ask<Ranking>(api, prompt, std.json.encode(pool), 4096, retry, mut stats, { r => valid_order(r, pool) }) catch {
+        WriteError { .. } => .None,
+    }
+    stats.ranking_calls += stats.calls - before
+    if move answer is .Some(order) { return choose(rows, move order, false) }
+    choose(rows, by_score(rows), true)
+}

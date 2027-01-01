@@ -1,0 +1,109 @@
+namespace writer
+
+priv fn taiwan(at: str) -> str fails { std.Malformed } {
+    let dt = std.time.at_offset(std.time.parse_rfc3339(at)?, 8 * 3600)
+    "${std.time.format_date(dt.date)} ${std.time.format_time(dt.time)}"
+}
+
+priv fn version(r: Repo) -> str {
+    "[快照版本](https://github.com/${r.name}/tree/${r.commit_sha}) · ${r.stars} 星"
+}
+
+// 提示詞無法保證每次都遵守。只處理模型的文字，保留程式產生的名稱、版本、日期和星數。
+priv fn prose(text: str) -> str {
+    let has_number = std.text.find_byte_from(text, 0, { b => std.text.is_ascii_digit(b) }).is_some()
+    if has_number && (text.contains("倍") || text.contains("%") || text.contains("每秒") || text.contains("毫秒")) {
+        return "效能說法待查證，已省略數字與比較結果。"
+    }
+    text.clone()
+}
+
+priv fn intro(text: str) -> str {
+    let what = prose(text)
+    if what.starts_with("作者") || what.starts_with("README") { return what }
+    "依作者提供的資料，${what}"
+}
+
+priv fn flag_text(flags: Vec<str>) -> str {
+    if flags.is_empty() { return "無" }
+    let parts = flags.map({ f => prose(f).trim_matches("。") })
+    "${std.text.join(parts, "；")}。"
+}
+
+priv fn draft(data: Report, rows: Vec<Row>, selection: Selection) -> str fails { std.Malformed } {
+    let count = data.counts.steps[0]
+    let start = taiwan(data.start_utc)?
+    let end = taiwan(data.end_utc)?
+    let captured = taiwan(data.captured_at)?
+    let out = "---\ntitle: Blood 專案精選日報｜${data.date}\n"
+    out.push("description: 本期從 ${count} 個新倉庫中選讀 Blood 社群作品，整理用途、試用條件與限制。\n")
+    out.push("nav: 專案精選日報 ${data.date}\ntopnav: false\n---\n\n")
+    out.push("資料來源：[Blood Watch](https://blood-watch.kit-langton.workers.dev/)（Anomaly）。快照：${captured} 臺灣時間。\n\n")
+    out.push("統計區間：臺灣時間 ${start}（含）至 ${end}（不含），共 ${count} 個新倉庫。星數取自快照。\n")
+    for i in selection.picked {
+        let .Some(e) = rows[i].evaluation else { continue }
+        let r = rows[i].repo
+        out.push("\n## ${r.name}\n\n${intro(e.what)}\n\n${prose(e.why)}\n")
+        if !e.limits.is_empty() { out.push("\n作者列出的限制或適用平臺：${prose(e.limits)}\n") }
+        out.push("\n${version(r)}\n")
+    }
+    out.push("\n## 官方動態\n\n")
+    if data.official.repos.is_empty() && data.official.releases.is_empty() {
+        out.push("本日無新的官方倉庫或版本。\n")
+    }
+    for r in data.official.repos { out.push("- ${r.name}：${version(r)}\n") }
+    for release in data.official.releases {
+        out.push("- ${data.official.core_name}：${release.tag}（${taiwan(release.at)?} 臺灣時間）\n")
+    }
+    out
+}
+
+priv fn ranking_notes(selection: Selection) -> str {
+    let out = "\n## 排序名次與理由\n\n"
+    if selection.fallback {
+        out.push("模型排序呼叫或驗證重試後仍失敗，退回程式排序：總分由高至低，同分看星數，再同按候選順序。以下為程式名次，無模型理由。\n")
+    } else if selection.order.main.is_empty() && selection.order.small.is_empty() {
+        out.push("兩組都沒有合格倉庫，未呼叫排序模型。\n")
+    } else {
+        out.push("模型分組排序，名次包含因擁有者重複或名額已滿而未入選的倉庫。\n")
+    }
+    for group in ["A", "B"] {
+        let places = if group == "A" { selection.order.main.view_of() } else { selection.order.small.view_of() }
+        out.push("\n### ${group} 清單（${places.len()} 個合格）\n\n")
+        if places.is_empty() { out.push("無合格倉庫。\n"); continue }
+        for i in 0..places.len() {
+            out.push("${i + 1}. `${places[i].name}`：${prose(places[i].reason)}\n")
+        }
+    }
+    out
+}
+
+priv fn review(date: str, rows: Vec<Row>, selection: Selection) -> str {
+    let out = "# Blood 日報審稿｜${date}\n\n共 ${rows.len()} 個倉庫。各項 0 至 3 分，總分 = evidence + candor + tryable − hype。\n\n"
+    out.push("合格條件：evidence ≥ 2、hype ≤ 1、總分 ≥ 7。依排名先取 A 至多 4 個，再取 B 至多 1 個。擁有者不重複。\n\n")
+    out.push("| 清單 | 倉庫 | 星數 | evidence | candor | tryable | hype | 總分 | 合格與否 | 入選與理由 | 用語 |\n| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- | --- |\n")
+    for i in 0..rows.len() {
+        let row = rows[i]
+        let groups = std.text.join(row.groups, "、")
+        out.push("| ${groups} | `${row.repo.name}` | ${row.repo.stars} | ")
+        if row.evaluation is .Some(e) {
+            out.push("${e.evidence.score} | ${e.candor.score} | ${e.tryable.score} | ${e.hype.score} | ${total(e)} | ")
+        } else {
+            out.push("— | — | — | — | — | ")
+        }
+        let terms = if row.terms.is_empty() { "—" } else { "用語待修：${std.text.join(row.terms, "、")}" }
+        let failed = disqualification(row)
+        let status = if failed.is_empty() { "是" } else { "否：${failed}" }
+        out.push("${status} | ${selection.decisions[i]} | ${terms} |\n")
+    }
+    out.push(ranking_notes(selection))
+    out.push("\n## 分項理由與疑慮\n")
+    for row in rows {
+        out.push("\n### ${row.repo.name}\n\n")
+        let .Some(e) = row.evaluation else { out.push("評估失敗，無分項理由與 flags。\n"); continue }
+        out.push("- evidence：${prose(e.evidence.reason)}\n- candor：${prose(e.candor.reason)}\n")
+        out.push("- tryable：${prose(e.tryable.reason)}\n- hype：${prose(e.hype.reason)}\n")
+        out.push("- flags：${flag_text(e.flags)}\n")
+    }
+    out
+}

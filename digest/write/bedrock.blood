@@ -1,0 +1,120 @@
+namespace writer
+
+@derive(std.Json)
+priv struct Config { @std.Json(rename: "region") aws_region: str, model: str }
+
+// 不衍生 Show 或 Json。金鑰只交給 HTTP 標頭，絕不拼入提示詞或診斷。
+priv struct Bedrock { url: str, token: str }
+@derive(Copy)
+priv struct Stats { calls: u64 = 0, failures: u64 = 0, skipped: u64 = 0, cached: u64 = 0, ranking_calls: u64 = 0 }
+priv struct WriteError { why: str }
+
+priv fn endpoint(config: Config) -> str fails { WriteError } {
+    for part in [config.aws_region.clone(), config.model.clone()] {
+        if part.is_empty() { fail WriteError { why: "區域或模型未設定" } }
+        for i in 0..part.len() {
+            let b = part.byte(i)
+            if !std.text.is_ascii_alnum(b) && b != '-' && b != '.' && b != ':' && b != '_' {
+                fail WriteError { why: "區域或模型名稱不合法" }
+            }
+        }
+    }
+    for i in 0..config.aws_region.len() {
+        let b = config.aws_region.byte(i)
+        if !std.text.is_ascii_lower(b) && !std.text.is_ascii_digit(b) && b != '-' {
+            fail WriteError { why: "Bedrock 區域不合法" }
+        }
+    }
+    "https://bedrock-runtime.${config.aws_region}.amazonaws.com/model/${config.model}/converse"
+}
+
+priv fn read_token() -> str needs { std.sys.Fs, std.sys.Env } fails { WriteError } {
+    let .Some(home) = std.sys.Env.var_non_empty("HOME") else { fail WriteError { why: "找不到家目錄" } }
+    let env = std.sys.Fs.read_text("${home}/.config/blood-digest/env") catch {
+        _ => fail WriteError { why: "無法讀取 Bedrock 金鑰檔" },
+    }
+    defer std.text.zeroize(mut env)
+    for line in env.lines_views() {
+        if (try line.strip_prefix("AWS_BEARER_TOKEN_BEDROCK=")) is .Ok(value) {
+            let token = value.trim().trim_matches("\"").trim_matches("'")
+            if !token.is_empty() { return token }
+        }
+    }
+    fail WriteError { why: "金鑰檔缺少 AWS_BEARER_TOKEN_BEDROCK" }
+}
+
+@derive(std.Json)
+// Converse 回覆可包含其他類型的區塊；只拼接文字。
+priv struct Block { text: str = "" }
+@derive(std.Json)
+priv struct Message { role: str, content: Vec<Block> }
+@derive(std.Json, Copy)
+@std.Json(rename_all: "camelCase")
+priv struct Inference { max_tokens: u64 }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Request { system: Vec<Block>, messages: Vec<Message>, inference_config: Inference }
+@derive(std.Json)
+priv struct Output { message: Message }
+@derive(std.Json)
+priv struct Response { output: Output }
+
+priv fn post(api: Bedrock, system: str, input: str, max_tokens: u64) -> http.ClientResponse
+    needs { http.Client } fails { WriteError } {
+    let payload = Request {
+        system: [Block { text: system.clone() }],
+        messages: [Message { role: "user", content: [Block { text: input.clone() }] }],
+        inference_config: Inference { max_tokens: max_tokens }
+    }
+    let req = try {
+        http.ClientRequest.post(api.url).with_json(payload)
+            .with_header("Content-Type", "application/json")?.with_bearer(api.token)?
+            .with_timeout(http.ClientTimeout { total_ms: 150000, headers_ms: 120000, idle_ms: 120000 })
+    } catch {
+        _ => fail WriteError { why: "無法建立 Bedrock 標頭" },
+    }
+    // 不顯示底層錯誤物件，避免洩漏請求標頭。
+    let .Ok(res) = try http.Client.execute(req) else {
+        fail WriteError { why: "Bedrock 連線失敗，未收到 HTTP 回應" }
+    }
+    if res.status != 200 {
+        let body = std.text.from_utf8_lossy(res.bytes()).replace(api.token, "[已遮蔽]")
+        fail WriteError { why: "Bedrock HTTP ${res.status}：${body}" }
+    }
+    res
+}
+
+priv fn decode_answer<T: std.Json>(res: http.ClientResponse, token: str) -> Option<T> {
+    let .Ok(envelope) = try res.json<Response>() else { return .None }
+    let text = ""
+    for block in envelope.output.message.content { text.push(block.text) }
+    if text.contains(token) { return .None }
+    let .Ok(answer) = try std.json.decode<T>(text) else { return .None }
+    if std.json.encode(answer).contains(token) { return .None }
+    .Some(move answer)
+}
+
+// HTTP 與內容驗證共用同一個重試額度。只有內容兩次不合格才回傳空值。
+priv fn ask<T: std.Json>(api: Bedrock, system: str, input: str, max_tokens: u64, retry: str,
+    mut stats: Stats, valid: T -> bool) -> Option<T>
+    needs { http.Client, std.sys.Clock } fails { WriteError } {
+    let instructions = system.clone()
+    for attempt in 0..2 {
+        if attempt == 1 { std.time.sleep(std.time.seconds(1)) }
+        stats.calls += 1
+        match try post(api, instructions, input, max_tokens) {
+            .Err(err) => {
+                stats.failures += 1
+                if attempt == 1 { fail err }
+            },
+            .Ok(res) => {
+                if decode_answer<T>(res, api.token) is .Some(answer) {
+                    if valid(answer) { return .Some(move answer) }
+                }
+                stats.failures += 1
+            },
+        }
+        instructions.push("\n${retry}")
+    }
+    .None
+}
