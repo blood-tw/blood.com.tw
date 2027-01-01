@@ -1,0 +1,69 @@
+namespace readmes
+
+priv const WORK: str = "../../target/digest-work"
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Repo { name: str, commit_sha: str }
+
+@derive(std.Json)
+priv struct Official { repos: Vec<Repo> }
+
+@derive(std.Json)
+priv struct Candidates {
+    date: str
+    @std.Json(rename: "A") main: Vec<Repo>
+    @std.Json(rename: "B") small: Vec<Repo>
+    @std.Json(rename: "C") official: Official
+}
+
+priv struct Stats {
+    requests: u64 = 0
+    successful: u64 = 0
+    trees: u64 = 0
+    readmes: u64 = 0
+    skipped: u64 = 0
+    missing: Vec<str> = []
+    unavailable: Vec<str> = []
+    exhausted: bool = false
+}
+
+@derive(Show)
+priv struct FetchError { why: str }
+
+priv fn load() -> Candidates needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, FetchError } {
+    let request = std.sys.Fs.read_text("../../target/digest-request.txt")?.lines()
+    if request.len() != 2 || (try std.time.parse_date(request[1])) is .Err(_) {
+        fail FetchError { why: "請在 target/digest-request.txt 第二行指定 YYYY-MM-DD" }
+    }
+    let date = request[1]
+    let json = std.sys.Fs.read_text("${WORK}/candidates-${date}.json")?
+    let data = std.json.decode<Candidates>(json)?
+    if data.date != date { fail FetchError { why: "清單日期與檔名不符" } }
+    data
+}
+
+priv fn run(mut stats: Stats) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, http.Client } {
+    try {
+        let data = load()?
+        fetch_all(data, "${WORK}/readmes-${data.date}", mut stats)?
+        if stats.unavailable.is_empty() { 0u8 } else { 1u8 }
+    } catch {
+        FetchError { why } => { std.sys.Stdio.eprintln(why); 1u8 },
+        std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("讀寫失敗：${path}（${kind}）"); 1u8 },
+        std.Malformed { at } => { std.sys.Stdio.eprintln("輸入檔 UTF-8 錯誤：${at}"); 1u8 },
+        std.json.Bad { at, .. } => { std.sys.Stdio.eprintln("JSON 格式錯誤：${at}，請確認清單有 commitSha"); 1u8 },
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, http.DnsLookup, tls.Unaudited, http.ClientFetch(http.ClientFetchConfig {}) } {
+        let stats = Stats {}
+        let code = run(mut stats)
+        std.sys.Stdio.eprintln("請求 ${stats.requests}，HTTP 成功 ${stats.successful}，新存根目錄 ${stats.trees}、README ${stats.readmes}，略過 ${stats.skipped} 個已快取項目")
+        for name in stats.missing { std.sys.Stdio.eprintln("找不到 README：${name}") }
+        for name in stats.unavailable { std.sys.Stdio.eprintln("倉庫或 commit 無法存取：${name}") }
+        code
+    }
+}

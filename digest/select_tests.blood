@@ -84,6 +84,7 @@ test "每步門檻和扣項：比例恰為一半、奇數行、E 為 499 和 500
     assert report.counts.steps == [8, 7, 6, 5, 4, 3, 1, 1, 1]
     let a = report.main[0]
     assert a.name == "e/valid" && a.estimate == 500 && a.commit == "abcd1234"
+    assert a.commit_sha == "abcd1234ef56"
     assert a.license is .None && a.description == "  測試 | 專案  "
     assert report.small[0].name == a.name
 }

@@ -22,7 +22,7 @@ priv fn candidate(r: Repo, rank: u64) -> Candidate {
         std.text.push_char(mut commit, c)
     }
     Candidate {
-        rank: rank, name: r.name.clone(), commit: move commit, stars: r.stars,
+        rank: rank, name: r.name.clone(), commit: move commit, commit_sha: r.commit.clone(), stars: r.stars,
         blood_share: r.blood_share, estimate: estimate(r), created_at: r.created_at.clone(),
         license: r.license.clone(), description: r.description.clone().unwrap_or("")
     }

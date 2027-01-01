@@ -42,6 +42,7 @@ priv struct Candidate {
     rank: u64
     name: str
     commit: str
+    commit_sha: str
     stars: i64
     blood_share: f64
     @std.Json(rename: "E") estimate: u64
