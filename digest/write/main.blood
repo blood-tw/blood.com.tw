@@ -1,33 +1,59 @@
 namespace writer
 
-priv fn generate(mut stats: Stats) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, http.Client }
+priv fn generate(mut stats: Stats) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, http.Client }
     fails { WriteError, std.sys.IoError, std.Malformed, std.json.Bad } {
     let request = std.sys.Fs.read_text("../../target/digest-request.txt")?.lines()
     if request.len() != 2 || (try std.time.parse_date(request[1])) is .Err(_) {
         fail WriteError { why: "請在 target/digest-request.txt 提供快照路徑和日期" }
     }
     let date = request[1]
-    let data = std.json.decode<Report>(std.sys.Fs.read_text("${WORK}/candidates-${date}.json")?)?
+    let candidates = std.sys.Fs.read_text("${WORK}/candidates-${date}.json")?
+    let data = std.json.decode<Report>(candidates)?
     if data.date != date { fail WriteError { why: "候選清單日期不符" } }
     let snapshot = std.sys.Fs.read_text(std.path.join("../..", request[0]))?
     let jobs = prepare(data, snapshot)?
     let config = std.json.decode<Config>(std.sys.Fs.read_text("config.json")?)?
     let rules = std.sys.Fs.read_text("prompts/rules.txt")?
     let evaluate_prompt = std.sys.Fs.read_text("prompts/evaluate.txt")?
+    let official_prompt = std.sys.Fs.read_text("prompts/official.txt")?
     let rank_prompt = std.sys.Fs.read_text("prompts/rank.txt")?
     let terms = std.json.decode<Vec<Term>>(std.sys.Fs.read_text("terms.json")?)?
     let api = Bedrock { url: endpoint(config)?, token: read_token()? }
     defer std.text.zeroize(mut api.token)
     let only_cached = std.sys.Env.var_non_empty("BLOOD_DIGEST_CACHE_ONLY") == .Some("1")
-    let rows = evaluate(api, "${rules}\n${evaluate_prompt}", jobs, terms, date, only_cached, mut stats)?
-    let selection = rank(api, rank_prompt, rows, mut stats)
+    let official_only = std.sys.Env.var_non_empty("BLOOD_DIGEST_OFFICIAL_ONLY") == .Some("1")
+    let rows = evaluate(api, "${rules}\n${evaluate_prompt}", jobs, terms, date, only_cached, mut stats, official_only)?
+    let key = fingerprint(candidates, rows)
+    let path = "${WORK}/ranking-${date}.json"
+    let selection = if official_only {
+        restore_order(std.sys.Fs.read_text(path)?, key, rows)?
+    } else {
+        rank(api, rank_prompt, rows, mut stats)
+    }
+    append_official(api, "${rules}\n${official_prompt}", jobs, terms, date, only_cached, mut stats, mut rows)?
     let article = draft(data, rows, selection)?
     let notes = review(date, rows, selection)
     if article.contains(api.token) || notes.contains(api.token) {
         fail WriteError { why: "輸出含敏感資訊，取消寫入" }
     }
+    if !official_only {
+        let saved = SavedRanking { fingerprint: key, order: selection.order.clone(), fallback: selection.fallback }
+        std.sys.write_text(path, std.json.encode(saved))?
+    } else {
+        std.sys.Stdio.eprintln("沿用上次 A、B 評估結果與排序（含前次略過紀錄）")
+    }
     std.sys.write_text("${WORK}/draft-${date}.md", article)?
     std.sys.write_text("${WORK}/review-${date}.md", notes)?
+    std.sys.Stdio.eprintln("臺灣日期：${date}，新倉庫 ${data.counts.steps[0]} 個")
+    std.sys.Stdio.eprintln("候選：A ${data.main.len()}、B ${data.small.len()}、C ${data.official.repos.len()}（另有官方版本 ${data.official.releases.len()} 筆）")
+    if selection.fallback { std.sys.Stdio.eprintln("模型排序失敗，已退回程式排序。") }
+    if selection.picked.is_empty() { std.sys.Stdio.eprintln("入選：無") }
+    for i in 0..selection.picked.len() {
+        let group = if i < selection.main_count { "A" } else { "B" }
+        std.sys.Stdio.eprintln("入選 ${group}：${rows[selection.picked[i]].repo.name}")
+    }
+    std.sys.Stdio.eprintln("草稿：target/digest-work/draft-${date}.md")
+    std.sys.Stdio.eprintln("審稿表：target/digest-work/review-${date}.md")
 }
 
 priv fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, http.Client } {
@@ -41,7 +67,8 @@ priv fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdi
         std.Malformed { .. } => { std.sys.Stdio.eprintln("本機輸入的日期或編碼不合法"); 1u8 },
         std.json.Bad { at, .. } => { std.sys.Stdio.eprintln("本機 JSON 格式錯誤：位元組 ${at}"); 1u8 },
     }
-    std.sys.Stdio.eprintln("重用 ${stats.cached} 筆評估，Bedrock 呼叫 ${stats.calls} 次（評估 ${stats.calls - stats.ranking_calls}、排序 ${stats.ranking_calls}），失敗 ${stats.failures} 次，略過 ${stats.skipped} 個倉庫")
+    std.sys.Stdio.eprintln("Bedrock 評估：請求 ${stats.calls - stats.ranking_calls} 次，失敗 ${stats.failures - stats.ranking_failures} 次，重用 ${stats.cached} 筆，略過 ${stats.skipped} 個倉庫")
+    std.sys.Stdio.eprintln("Bedrock 排序：請求 ${stats.ranking_calls} 次，失敗 ${stats.ranking_failures} 次")
     code
 }
 

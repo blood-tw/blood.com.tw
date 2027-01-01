@@ -34,9 +34,32 @@ priv struct Pool {
 
 priv struct Selection {
     picked: Vec<u64> = []
+    main_count: u64 = 0
     decisions: Vec<str> = []
     order: Ranking
     fallback: bool
+}
+
+@derive(std.Json)
+priv struct SavedRanking { fingerprint: str, order: Ranking, fallback: bool }
+
+// 綁定本次清單的完整版本，以及所有 A、B 評估（含上次失敗的 null）。
+priv fn fingerprint(candidates: str, rows: Vec<Row>) -> str {
+    let input = candidates.clone()
+    for row in rows {
+        if !row.groups.contains("C") { input.push("\n${std.json.encode(row.evaluation)}") }
+    }
+    std.enc.hex_str(std.crypto.sha256(input))
+}
+
+priv fn restore_order(text: str, key: str, rows: Vec<Row>) -> Selection fails { WriteError } {
+    let .Ok(saved) = try std.json.decode<SavedRanking>(text) else {
+        fail WriteError { why: "排序紀錄 JSON 無效，無法只更新官方動態" }
+    }
+    if saved.fingerprint != key || !valid_order(saved.order, eligible(rows)) {
+        fail WriteError { why: "候選清單、評估或排序紀錄不符，無法只更新官方動態" }
+    }
+    choose(rows, move saved.order, saved.fallback)
 }
 
 priv fn total(e: Evaluation) -> i64 {
@@ -128,6 +151,7 @@ priv fn choose(rows: Vec<Row>, move order: Ranking, fallback: bool) -> Selection
             if result.decisions[i].is_empty() { result.decisions[i].push("否：") }
             result.decisions[i].push("${group} ${reason}。")
         }
+        if group == "A" { result.main_count = count }
     }
     result
 }
@@ -140,10 +164,12 @@ priv fn rank(api: Bedrock, prompt: str, rows: Vec<Row>, mut stats: Stats) -> Sel
     }
     let retry = "請重新核對兩組完整名單，各組內每個名稱恰好一次，逐字保留大小寫。每筆寫一句比較理由，只輸出指定 JSON。"
     let before = stats.calls
+    let failures = stats.failures
     let answer = ask<Ranking>(api, prompt, std.json.encode(pool), 4096, retry, mut stats, { r => valid_order(r, pool) }) catch {
         WriteError { .. } => .None,
     }
     stats.ranking_calls += stats.calls - before
+    stats.ranking_failures += stats.failures - failures
     if move answer is .Some(order) { return choose(rows, move order, false) }
     choose(rows, by_score(rows), true)
 }

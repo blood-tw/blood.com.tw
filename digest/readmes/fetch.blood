@@ -12,7 +12,7 @@ priv struct Tree { tree: Vec<Entry>, truncated: bool }
 // 倉庫名稱同時用在 URL 和本機檔名；只接受兩段 GitHub 名稱與完整 commit SHA。
 priv fn valid(r: Repo) -> bool {
     let parts = r.name.split("/")
-    if parts.len() != 2 || parts[0].contains("__") || r.commit_sha.len() != 40 { return false }
+    if parts.len() != 2 || parts[0].contains("__") || (r.commit_sha.len() != 40 && r.commit_sha.len() != 64) { return false }
     for part in parts {
         if part.is_empty() || part == "." || part == ".." { return false }
         for i in 0..part.len() {
@@ -55,7 +55,7 @@ priv fn get(r: Repo, readme: bool, mut stats: Stats) -> http.ClientResponse
 
 priv fn fetch_repo(r: Repo, out: str, mut stats: Stats)
     needs { std.sys.Fs, std.sys.Clock, http.Client } fails { FetchError, std.sys.IoError } {
-    let base = std.path.join(out, r.name.replace("/", "__"))
+    let base = std.path.join(out, "${r.name.replace("/", "__")}--${r.commit_sha}")
     let files = "${base}.files.txt"
     let md = "${base}.md"
     let missing = "${base}.missing.txt"
@@ -101,11 +101,18 @@ priv fn fetch_repo(r: Repo, out: str, mut stats: Stats)
 priv fn fetch_all(data: Candidates, out: str, mut stats: Stats)
     needs { std.sys.Fs, std.sys.Clock, http.Client } fails { FetchError, std.sys.IoError } {
     std.sys.Fs.make_dir_all(out)?
-    let seen: Set<str> = std.Set.new()
+    let seen: Map<str, str> = std.Map.new()
     for group in [data.main.view_of(), data.small.view_of(), data.official.repos.view_of()] {
         for r in group {
             if !valid(r) { fail FetchError { why: "候選清單的倉庫名稱或 commitSha 不合法" } }
-            if seen.insert(std.text.ascii_lower_str(r.name)) { fetch_repo(r, out, mut stats)? }
+            let name = std.text.ascii_lower_str(r.name)
+            if seen.lookup(name) is .Some(sha) {
+                if sha != r.commit_sha { fail FetchError { why: "${r.name} 的候選 commitSha 不一致" } }
+                continue
+            }
+            seen.insert(move name, r.commit_sha.clone())
+            fetch_repo(r, out, mut stats)?
+            if !stats.unavailable.is_empty() { return }
         }
     }
 }

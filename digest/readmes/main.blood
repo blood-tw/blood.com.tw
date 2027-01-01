@@ -61,7 +61,7 @@ pub fn main() -> u8 {
     provide { std.sys.Host, http.DnsLookup, tls.Unaudited, http.ClientFetch(http.ClientFetchConfig {}) } {
         let stats = Stats {}
         let code = run(mut stats)
-        std.sys.Stdio.eprintln("請求 ${stats.requests}，HTTP 成功 ${stats.successful}，新存根目錄 ${stats.trees}、README ${stats.readmes}，略過 ${stats.skipped} 個已快取項目")
+        std.sys.Stdio.eprintln("GitHub：請求 ${stats.requests} 次，失敗 ${stats.requests - stats.successful} 次（含 HTTP 404）；新存根目錄 ${stats.trees}、README ${stats.readmes}，重用 ${stats.skipped} 個快取項目")
         for name in stats.missing { std.sys.Stdio.eprintln("找不到 README：${name}") }
         for name in stats.unavailable { std.sys.Stdio.eprintln("倉庫或 commit 無法存取：${name}") }
         code

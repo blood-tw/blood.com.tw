@@ -1,0 +1,115 @@
+namespace snapshot
+
+priv const DAY: str = "2027-01-01"
+priv const CAPTURE: str = "2027-01-01T16:00:01Z"
+
+priv fn sample(n: u64) -> str {
+    let source = Source {
+        schema_version: 1, captured_at: CAPTURE, totals: Totals { repos: n },
+        core: Core { name: "vendor/core", releases: [] }, repos: []
+    }
+    for i in 0..n {
+        source.repos.push(Repo {
+            name: "a/demo${i}", owner: "a", group: "community", archived: false,
+            created_at: "2027-01-01T00:00:00Z", commit: "a".repeat(40), stars: 3,
+            blood_share: 0.8, lines: 1000, code_lines: 900, test_lines: 20, generated_lines: 0,
+            vendor_lines: 0, shared_lines: 0, license: .None, description: .Some("sample")
+        })
+    }
+    std.json.encode(source)
+}
+
+test "未指定日期取臺灣昨天，涵蓋跨年、午夜前後和閏日；有指定時驗證日期" {
+    let now = std.time.parse_rfc3339("2026-12-31T16:00:00Z")?
+    assert target_date("", now)? == "2026-12-31"
+    assert target_date("", std.time.parse_rfc3339("2027-01-01T15:59:59Z")?)? == "2026-12-31"
+    assert target_date("", std.time.parse_rfc3339("2027-01-01T16:00:00Z")?)? == DAY
+    assert target_date("", std.time.parse_rfc3339("2024-02-29T16:00:00Z")?)? == "2024-02-29"
+    assert target_date(DAY, now)? == DAY
+    assert (try target_date("2027-02-29", now)) is .Err(_)
+}
+
+test "驗證版本、必要欄位、倉庫總數與減少門檻，剛好減少兩成仍可用" {
+    let text = sample(4)
+    assert validate(text, 5)?.repos.len() == 4
+    assert (try validate(text, 6)) is .Err(_)
+    assert (try validate(sample(5), 6)) is .Ok(_)
+    for invalid in ["{", "{}", text.replace("\"schemaVersion\":1", "\"schemaVersion\":2"),
+        text.replace("capturedAt", "other"), text.replace("releases", "other"), text.replace("codeLines", "other"),
+        text.replace("\"repos\":4", "\"repos\":5"), text.replace("demo1", "demo0"), text.replace(CAPTURE, "yesterday"), sample(0)] {
+        assert (try validate(invalid, 0)) is .Err(_)
+    }
+}
+
+test "只送一次 GET，核對標頭、原始內容、SHA-256 和下載時間；未滿 20 小時沿用，滿 20 小時才重抓" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let text = "${sample(5)}\n"
+        http.ClientStubCtrl.on_get("/data/latest.json", 200u16, text)
+        let calls: u64 = 0
+        let first = acquire(DAY, mut calls)?
+        let requests = http.ClientStubCtrl.requests()
+        assert requests.len() == 1 && requests[0].url == URL && requests[0].headers.get("User-Agent") == .Some(AGENT)
+        assert first.downloaded_at == "1970-01-01T00:00:00Z" && first.captured_at == CAPTURE
+        assert first.sha256 == checksum(text) && checksum("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        assert stem(first)?.contains(CAPTURE) && std.sys.Fs.read_text("../../${DIR}/${stem(first)?}.json")? == text
+        std.sys.Clock.Test.advance(std.time.seconds(71999))
+        let cached = acquire(DAY, mut calls)?
+        assert cached.downloaded_at == first.downloaded_at && calls == 1 && http.ClientStubCtrl.request_count() == 1
+        std.sys.Clock.Test.advance(std.time.seconds(1))
+        let fresh = acquire(DAY, mut calls)?
+        assert calls == 2 && fresh.downloaded_at == "1970-01-01T20:00:00Z" && http.ClientStubCtrl.request_count() == 2
+        assert acquire(DAY, mut calls)?.downloaded_at == fresh.downloaded_at && calls == 2
+    }
+}
+
+test "快照須嚴格晚於臺灣日界，快取太舊也不能額外下載" {
+    for at in ["2027-01-01T15:59:59Z", "2027-01-01T16:00:00Z", "2027-01-02T00:00:00+08:00"] {
+        assert (try require_complete_day(at, DAY)) is .Err(_)
+    }
+    require_complete_day(CAPTURE, DAY)?
+    provide { std.sys.MemFs, std.sys.Clock.Test, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/data/latest.json", 200u16, sample(2))
+        let calls: u64 = 0
+        for i in 0..2 {
+            let stale = try { acquire("2027-01-02", mut calls)?; false } catch {
+                SnapshotError { why } => why.contains("快照太舊") && why.contains("2027-01-02T16:00:00Z"),
+                _ => ?,
+            }
+            assert stale && calls == 1
+        }
+        assert http.ClientStubCtrl.request_count() == 1
+    }
+}
+
+test "快取遭改動就停止，不重抓；新快照倉庫數異常不覆蓋舊紀錄" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/data/latest.json", 200u16, sample(5))
+        let calls: u64 = 0
+        let first = acquire(DAY, mut calls)?
+        let path = "../../${DIR}/${stem(first)?}.json"
+        std.sys.write_text(path, "{}")?
+        let bad: Option<Record> = try acquire(DAY, mut calls)
+        assert bad.is_none() && calls == 1
+        std.sys.write_text(path, sample(5))?
+        std.sys.Clock.Test.advance(std.time.seconds(72000))
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_get("/data/latest.json", 200u16, sample(3))
+        let drop = try { acquire(DAY, mut calls)?; false } catch {
+            SnapshotError { why } => why.contains("20%"),
+            _ => ?,
+        }
+        assert drop && history()?.len() == 1 && http.ClientStubCtrl.request_count() == 2
+    }
+}
+
+test "重新導向、HTTP 錯誤或畸形快照不重試、不交給下游" {
+    for status in [302u16, 503u16, 200u16] {
+        provide { std.sys.MemFs, std.sys.Clock.Test, http.Client.Stub(http.ClientStubConfig.empty()) } {
+            http.ClientStubCtrl.on_get("/data/latest.json", status, "{}")
+            let calls: u64 = 0
+            let rejected: Option<Record> = try acquire(DAY, mut calls)
+            assert rejected.is_none() && calls == 1 && http.ClientStubCtrl.request_count() == 1
+            assert history()?.is_empty() && !std.sys.Fs.exists("../../target/digest-request.txt")?
+        }
+    }
+}

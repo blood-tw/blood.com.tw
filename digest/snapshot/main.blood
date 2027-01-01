@@ -1,0 +1,118 @@
+namespace snapshot
+
+priv const URL: str = "https://blood-watch.kit-langton.workers.dev/data/latest.json"
+priv const DIR: str = "target/digest-snapshots"
+priv const AGENT: str = "blood-tw-digest (+https://blood.com.tw)"
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Record {
+    captured_at: str
+    downloaded_at: str
+    sha256: str
+    repos: u64
+}
+
+priv struct Stored { at: std.time.Timestamp, record: Record }
+
+priv fn checksum(bytes: [u8]) -> str {
+    std.enc.hex_str(std.crypto.sha256(bytes))
+}
+
+priv fn stem(record: Record) -> str fails { SnapshotError } {
+    let captured = timestamp(record.captured_at, "capturedAt")?
+    let downloaded = timestamp(record.downloaded_at, "downloadedAt")?
+    "snapshot-${std.time.format_rfc3339(captured)}--${downloaded.ns}"
+}
+
+// 依下載時間尋找最新紀錄，不能用 capturedAt 或檔案修改時間代替。
+priv fn history() -> Vec<Stored> needs { std.sys.Fs }
+    fails { SnapshotError, std.sys.IoError, std.Malformed } {
+    let records: Vec<Stored> = []
+    for file in std.sys.Fs.list("../../${DIR}")? {
+        if !file.name.ends_with(".meta.json") { continue }
+        let text = std.sys.Fs.read_text("../../${DIR}/${file.name}")?
+        let record = std.json.decode<Record>(text) catch {
+            _ => fail SnapshotError { why: "快照紀錄損壞：${file.name}" },
+        }
+        if file.name != "${stem(record)?}.meta.json" || record.repos == 0 {
+            fail SnapshotError { why: "快照紀錄與檔名或倉庫筆數不符：${file.name}" }
+        }
+        records.push(Stored { at: timestamp(record.downloaded_at, "downloadedAt")?, record: move record })
+    }
+    records.sort_by { a, b => b.at.cmp(a.at) }
+    records
+}
+
+priv fn download() -> http.ClientResponse needs { http.Client } fails { SnapshotError } {
+    let req = http.ClientRequest.get(URL).with_max_response_bytes(64 * 1024 * 1024).with_header("User-Agent", AGENT) catch {
+        _ => fail SnapshotError { why: "無法建立快照請求標頭" },
+    }
+    let response = http.Client.execute(req) catch {
+        err => fail SnapshotError { why: "Blood Watch 連線失敗：${err.describe()}" },
+    }
+    if response.status != 200 { fail SnapshotError { why: "Blood Watch HTTP ${response.status}，不跟隨重新導向、不重試" } }
+    response
+}
+
+priv fn acquire(date: str, mut requests: u64) -> Record needs { std.sys.Fs, std.sys.Clock, http.Client }
+    fails { SnapshotError, std.sys.IoError, std.Malformed } {
+    std.sys.Fs.make_dir_all("../../${DIR}")?
+    let records = history()?
+    if !records.is_empty() {
+        let last = records[0].record
+        let elapsed = std.time.between(records[0].at, std.sys.Clock.wall())
+        if elapsed < std.time.seconds(20 * 3600) {
+            let bytes = std.sys.Fs.read("../../${DIR}/${stem(last)?}.json")?
+            if checksum(bytes.view_of()) != last.sha256 { fail SnapshotError { why: "快取快照 SHA-256 不符，已停止" } }
+            let previous = if records.len() > 1 { records[1].record.repos } else { 0u64 }
+            let source = validate(std.text.from_utf8(bytes)?, previous)?
+            if source.captured_at != last.captured_at || source.repos.len() != last.repos {
+                fail SnapshotError { why: "快照與下載紀錄內容不符" }
+            }
+            require_complete_day(last.captured_at, date)?
+            return last.clone()
+        }
+    }
+    requests += 1
+    let response = download()?
+    let downloaded = std.sys.Clock.wall()
+    let bytes = response.bytes()
+    let previous = if records.is_empty() { 0u64 } else { records[0].record.repos }
+    let source = validate(std.text.from_utf8_slice(bytes)?, previous)?
+    let record = Record {
+        captured_at: source.captured_at.clone(), downloaded_at: std.time.format_rfc3339(downloaded),
+        sha256: checksum(bytes), repos: source.repos.len()
+    }
+    let base = "../../${DIR}/${stem(record)?}"
+    std.sys.Fs.write_atomic("${base}.json", bytes)?
+    std.sys.write_text("${base}.meta.json", "${std.json.encode_pretty(record)}\n")?
+    // 格式正確但不足以涵蓋目標日的快照也受 20 小時保護，不交給後續階段。
+    require_complete_day(record.captured_at, date)?
+    record
+}
+
+priv fn run(mut requests: u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, http.Client }
+    fails { SnapshotError, std.sys.IoError, std.Malformed } {
+    let input = std.sys.Fs.read_text("../../target/digest-date.txt")?.trim()
+    let date = target_date(input, std.sys.Clock.wall())?
+    let record = acquire(date, mut requests)?
+    let path = "${DIR}/${stem(record)?}.json"
+    std.sys.write_text("../../target/digest-request.txt", "${path}\n${date}\n")?
+    let action = if requests == 0 { "沿用" } else { "下載" }
+    std.sys.Stdio.eprintln("快照：請求 ${requests} 次，失敗 0 次（${action} ${record.captured_at}，${record.repos} 個倉庫）")
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, http.DnsLookup, tls.Unaudited, http.ClientFetch(http.ClientFetchConfig {}) } {
+        let requests: u64 = 0
+        try {
+            run(mut requests)?
+            0u8
+        } catch {
+            SnapshotError { why } => { std.sys.Stdio.eprintln("${why}（快照請求 ${requests} 次）"); 1u8 },
+            std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("讀寫失敗：${path}（${kind}）"); 1u8 },
+            std.Malformed { at } => { std.sys.Stdio.eprintln("快照或輸入檔 UTF-8 格式錯誤：位元組 ${at}"); 1u8 },
+        }
+    }
+}

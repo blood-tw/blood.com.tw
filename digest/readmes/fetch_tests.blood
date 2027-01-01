@@ -36,11 +36,11 @@ test "三份清單串行去重、指定完整 SHA 和標頭、保存原始位元
             assert req.headers.get("User-Agent") == .Some("blood-tw-digest (+https://blood.com.tw)")
             assert req.headers.get("Authorization") is .None
         }
-        assert std.sys.Fs.read_text("out/one__app.files.txt")? == "src\na b\n"
-        let content = std.sys.Fs.read("out/one__app.md")?
+        assert std.sys.Fs.read_text("out/one__app--${SHA}.files.txt")? == "src\na b\n"
+        let content = std.sys.Fs.read("out/one__app--${SHA}.md")?
         assert content.len() == 30000 && content[29999] == 0xe4u8
-        assert !std.sys.Fs.exists("out/two__b.md")? && std.sys.Fs.exists("out/two__b.missing.txt")?
-        assert std.sys.Fs.read_text("out/org__core.md")? == "[link](https://example.invalid)\n"
+        assert !std.sys.Fs.exists("out/two__b--${SHA}.md")? && std.sys.Fs.exists("out/two__b--${SHA}.missing.txt")?
+        assert std.sys.Fs.read_text("out/org__core--${SHA}.md")? == "[link](https://example.invalid)\n"
         let rerun = Stats {}
         fetch_all(sample(), "out", mut rerun)?
         assert rerun.requests == 0 && rerun.skipped == 6 && rerun.missing == ["two/b"]
@@ -58,8 +58,8 @@ test "403、429 和重新導向立即中止，不重試也不處理下一個倉�
                 _ => ?,
             }
             assert rejected && http.ClientStubCtrl.request_count() == 2
-            assert std.sys.Fs.exists("out/one__app.files.txt")? && !std.sys.Fs.exists("out/one__app.md")?
-            assert !std.sys.Fs.exists("out/one__app.missing.txt")?
+            assert std.sys.Fs.exists("out/one__app--${SHA}.files.txt")? && !std.sys.Fs.exists("out/one__app--${SHA}.md")?
+            assert !std.sys.Fs.exists("out/one__app--${SHA}.missing.txt")?
         }
     }
 }
@@ -82,8 +82,8 @@ test "額度用完後即使先收到 200 也不再發請求" {
 test "只補齊尚未儲存的檔案，根目錄 404 與 README 缺失分開記錄" {
     provide { std.sys.MemFs, std.sys.Clock.Test, http.Client.Stub(http.ClientStubConfig.empty()) } {
         std.sys.Fs.make_dir_all("out")?
-        std.sys.write_text("out/one__app.files.txt", "cached")?
-        std.sys.write_text("out/two__b.md", "cached")?
+        std.sys.write_text("out/one__app--${SHA}.files.txt", "cached")?
+        std.sys.write_text("out/two__b--${SHA}.md", "cached")?
         stub("one/app", 200u16, "ok")
         stub("two/b", 200u16, "unused")
         http.ClientStubCtrl.on_get("/repos/org/core/git/trees/${SHA}", 404u16, "")
@@ -91,8 +91,29 @@ test "只補齊尚未儲存的檔案，根目錄 404 與 README 缺失分開記�
         fetch_all(sample(), "out", mut stats)?
         assert stats.unavailable == ["org/core"] && stats.missing.is_empty()
         assert stats.skipped == 2 && stats.requests == 3 && http.ClientStubCtrl.request_count() == 3
-        assert std.sys.Fs.read_text("out/one__app.files.txt")? == "cached"
-        assert std.sys.Fs.read_text("out/two__b.md")? == "cached"
+        assert std.sys.Fs.read_text("out/one__app--${SHA}.files.txt")? == "cached"
+        assert std.sys.Fs.read_text("out/two__b--${SHA}.md")? == "cached"
+    }
+}
+
+test "同日同名且前八碼一致，完整 SHA 不同須重抓根目錄與 README，舊 404 也不沿用" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let old = "12345678".repeat(5)
+        std.sys.Fs.make_dir_all("out")?
+        for base in ["out/one__app", "out/one__app--${old}"] {
+            std.sys.write_text("${base}.files.txt", "old")?
+            std.sys.write_text("${base}.md", "old")?
+        }
+        std.sys.write_text("out/two__b--${old}.missing.txt", "not found")?
+        stub("one/app", 200u16, "new")
+        stub("two/b", 200u16, "now available")
+        let stats = Stats {}
+        fetch_repo(repo("one/app"), "out", mut stats)?
+        fetch_repo(repo("two/b"), "out", mut stats)?
+        assert stats.requests == 4 && stats.skipped == 0 && stats.missing.is_empty()
+        assert std.sys.Fs.read_text("out/one__app--${SHA}.md")? == "new"
+        assert std.sys.Fs.read_text("out/two__b--${SHA}.md")? == "now available"
+        assert std.sys.Fs.read_text("out/one__app--${old}.md")? == "old"
     }
 }
 

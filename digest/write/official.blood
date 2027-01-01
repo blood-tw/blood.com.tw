@@ -1,0 +1,53 @@
+namespace writer
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Summary { what: str }
+
+priv fn valid_summary(s: Summary) -> bool {
+    let .Ok(body) = try s.what.strip_suffix("。") else { return false }
+    if !plain(s.what) || s.what.count("。") > 2 { return false }
+    for mark in ["！", "？", "!", "?", ". "] {
+        if s.what.contains(mark) { return false }
+    }
+    for sentence in body.split("。") {
+        if sentence.trim().is_empty() { return false }
+    }
+    true
+}
+
+priv fn summarize(api: Bedrock, prompt: str, job: Job, dir: str, only_cached: bool, mut stats: Stats) -> Option<Summary>
+    needs { std.sys.Fs, http.Client, std.sys.Clock } fails { WriteError, std.sys.IoError, std.Malformed } {
+    let path = cache_path(dir, job.repo)
+    if std.sys.Fs.exists(path)? {
+        let text = std.sys.Fs.read_text(path)?
+        let .Ok(s) = try std.json.decode<Summary>(text) else { return .None }
+        if !valid_summary(s) || text.contains(api.token) || s.what.contains(api.token) { return .None }
+        stats.cached += 1
+        return .Some(move s)
+    }
+    if only_cached { fail WriteError { why: "缺少官方摘要快取，已禁止重新評估：${path}" } }
+    let retry = "只輸出含 what 的 JSON，寫一至兩句用途說明，以中文句號結尾，不要評分或附上連結。"
+    let result = ask<Summary>(api, prompt, delimit(job), 512, retry, mut stats, { s => valid_summary(s) }) catch {
+        WriteError { .. } => .None,
+    }
+    if result is .Some(s) { std.sys.write_text(path, std.json.encode(s))? }
+    result
+}
+
+// 在 A、B 選稿後才加入官方動態，舊版完整評分與新版摘要分開保存。
+priv fn append_official(api: Bedrock, prompt: str, jobs: Vec<Job>, terms: Vec<Term>, date: str,
+    only_cached: bool, mut stats: Stats, mut rows: Vec<Row>)
+    needs { std.sys.Fs, http.Client, std.sys.Clock } fails { WriteError, std.sys.IoError, std.Malformed } {
+    let dir = "${WORK}/official-${date}"
+    for job in jobs {
+        if !job.groups.contains("C") { continue }
+        std.sys.Fs.make_dir_all(dir)?
+        let result = summarize(api, prompt, job, dir, only_cached, mut stats)?
+        let hits: Vec<str> = match result {
+            .Some(s) => check_terms(s.what, terms),
+            .None => { stats.skipped += 1; [] },
+        }
+        rows.push(Row { repo: job.repo.clone(), groups: ["C"], evaluation: .None, official: move result, terms: move hits })
+    }
+}

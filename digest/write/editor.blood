@@ -21,7 +21,13 @@ priv struct Evaluation {
 @std.Json(deny_unknown_fields)
 priv struct Term { term: str, except: Vec<str> = [], phrases: Vec<str> = [] }
 
-priv struct Row { repo: Repo, groups: Vec<str>, evaluation: Option<Evaluation>, terms: Vec<str> = [] }
+priv struct Row {
+    repo: Repo
+    groups: Vec<str>
+    evaluation: Option<Evaluation>
+    official: Option<Summary> = .None
+    terms: Vec<str> = []
+}
 
 // 只接受單行文字。拒絕網址、Markdown 連結、HTML 及表格分隔符號。
 priv fn plain(text: str) -> bool {
@@ -68,6 +74,10 @@ priv fn valid_evaluation(e: Evaluation, job: Job) -> bool {
 
 priv fn terminology(e: Evaluation, rules: Vec<Term>) -> Vec<str> {
     let text = "${e.what}\n${e.why}\n${e.limits}\n${e.evidence.reason}\n${e.candor.reason}\n${e.tryable.reason}\n${e.hype.reason}\n${std.text.join(e.flags, "\n")}"
+    check_terms(text, rules)
+}
+
+priv fn check_terms(text: str, rules: Vec<Term>) -> Vec<str> {
     let hits: Vec<str> = []
     for rule in rules {
         if rule.term.is_empty() || !text.contains(rule.term) { continue }
@@ -104,13 +114,17 @@ priv fn cached_or_evaluate(api: Bedrock, prompt: str, job: Job, dir: str, only_c
     result
 }
 
-priv fn evaluate(api: Bedrock, prompt: str, jobs: Vec<Job>, terms: Vec<Term>, date: str, only_cached: bool, mut stats: Stats) -> Vec<Row>
+priv fn evaluate(api: Bedrock, prompt: str, jobs: Vec<Job>, terms: Vec<Term>, date: str, only_cached: bool, mut stats: Stats, official_only: bool = false) -> Vec<Row>
     needs { std.sys.Fs, http.Client, std.sys.Clock } fails { WriteError, std.sys.IoError, std.Malformed } {
     let rows: Vec<Row> = []
     let dir = "${WORK}/evals-${date}"
     std.sys.Fs.make_dir_all(dir)?
     for job in jobs {
-        let result = cached_or_evaluate(api, prompt, job, dir, only_cached, mut stats)?
+        if job.groups.contains("C") { continue }
+        // 只更新官方動態時，缺漏須與上次的評估結果完全相同，稍後核對排序輸入指紋。
+        let result: Option<Evaluation> = if official_only && !std.sys.Fs.exists(cache_path(dir, job.repo))? { .None } else {
+            cached_or_evaluate(api, prompt, job, dir, only_cached || official_only, mut stats)?
+        }
         let hits: Vec<str> = match result {
             .Some(e) => terminology(e, terms),
             .None => { stats.skipped += 1; [] },

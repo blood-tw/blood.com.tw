@@ -11,13 +11,17 @@ BLOOD_OFFLINE=1 blood run
 
 程式先核對快照時間、倉庫、星數與完整 commit，再逐一透過 Bedrock Converse API 送出各倉庫的快照欄位、根目錄及 README。A、B 重疊時只評估一次。每個倉庫最多呼叫兩次，HTTP 和內容驗證失敗共用一次重試額度，均計入失敗次數。重試仍遇 HTTP 錯誤會中止；重試後內容仍不合格則略過該筆，列入審稿表。`us.openai.gpt-6.3-astra` 不接受 `temperature`，請求只指定 `maxTokens`。
 
-評估 JSON 含 `what`、`why`、`limits`、`flags` 與 `evidence`、`candor`、`tryable`、`hype`。四個分項各含 `score`（0 至 3 的整數）和 `reason`。每項疑慮以 `README「短引文」` 或 `根目錄「名稱」` 起頭，程式核對引文是否存在、根目錄項目是否完整相符。引文能否佐證疑慮仍需人工判讀。
+A、B 的評估 JSON 含 `what`、`why`、`limits`、`flags` 與 `evidence`、`candor`、`tryable`、`hype`。四個分項各含 `score`（0 至 3 的整數）和 `reason`。每項疑慮以 `README「短引文」` 或 `根目錄「名稱」` 起頭，程式核對引文是否存在、根目錄項目是否完整相符。引文能否佐證疑慮仍需人工判讀。
+
+C 清單在 A、B 選稿後處理。官方倉庫使用共用寫作規則與 `prompts/official.txt`，只取 `what` 一至兩句，照常檢查用語，不評分、不排序。連線或內容驗證重試後仍失敗，草稿只列原有的快照連結、星數和授權，審稿表會註明。官方版本由程式依核心倉庫名稱與版本標籤組出 GitHub Releases 連結，並換算臺灣時間。
 
 ## 快取與重跑
 
-每筆評估通過驗證後立即寫入 `target/digest-work/evals-YYYY-MM-DD/owner__repo--完整SHA.json`。重跑時會讀取同日、同倉庫、同版本的快取，重新核對欄位、分數和引文。快取不合格會停止，不自動覆寫。調整模型或提示詞不會使既有快取失效；若要重評，先移走相應檔案。
+每筆評估通過驗證後立即寫入 `target/digest-work/evals-YYYY-MM-DD/owner__repo--完整SHA.json`。官方摘要另存於 `target/digest-work/official-YYYY-MM-DD/`，檔名格式相同。重跑時會讀取同日、同倉庫、同版本的快取，重新核對欄位、分數和引文。A、B 快取不合格會停止，官方摘要驗證失敗則只列連結，均不自動覆寫。調整模型或提示詞不會使既有快取失效；若要重評，先移走相應檔案。
 
 只允許沿用評估、重新排序時，在 `digest/write/` 執行 `BLOOD_OFFLINE=1 BLOOD_DIGEST_CACHE_ONLY=1 blood run`。缺少快取會立即停止。仍須備妥快照、候選清單與 README 資料。只要有合格倉庫就會連線排序。
+
+一般執行會將排序和理由存到 `target/digest-work/ranking-YYYY-MM-DD.json`。若只想補官方摘要，在倉庫根目錄執行 `BLOOD_DIGEST_OFFICIAL_ONLY=1 ./digest.sh 2027-01-01`。此設定只影響第三階段：沿用 A、B 評估、上次略過的紀錄與排名，只有缺少快取的官方倉庫會呼叫 Bedrock。程式會比對候選清單與 A、B 評估的 SHA-256，再核對兩組排名與合格名單。缺少排序紀錄或核對失敗就停止。快照及 README 仍依各自的快取規則處理。
 
 ## 合格、排序與入選
 

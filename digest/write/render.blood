@@ -31,7 +31,21 @@ priv fn flag_text(flags: Vec<str>) -> str {
     "${std.text.join(parts, "；")}。"
 }
 
-priv fn draft(data: Report, rows: Vec<Row>, selection: Selection) -> str fails { std.Malformed } {
+priv fn release_link(name: str, tag: str) -> str fails { WriteError } {
+    if !valid_name(name) || tag.is_empty() || tag == "." || tag == ".." {
+        fail WriteError { why: "官方倉庫名稱或版本標籤無效" }
+    }
+    for i in 0..tag.len() {
+        let b = tag.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '.' && b != '-' && b != '_' && b != '+' && b != '/' {
+            fail WriteError { why: "官方版本標籤含不支援的字元" }
+        }
+    }
+    let encoded = std.enc.percent_encode(tag, .Component)
+    "[${tag}](https://github.com/${name}/releases/tag/${encoded})"
+}
+
+priv fn draft(data: Report, rows: Vec<Row>, selection: Selection) -> str fails { std.Malformed, WriteError } {
     let count = data.counts.steps[0]
     let start = taiwan(data.start_utc)?
     let end = taiwan(data.end_utc)?
@@ -53,10 +67,14 @@ priv fn draft(data: Report, rows: Vec<Row>, selection: Selection) -> str fails {
         out.push("本日無新的官方倉庫或版本。\n")
     }
     for row in rows {
-        if row.groups.contains("C") { out.push("- ${row.repo.name}：${version(row.repo)}\n") }
+        if !row.groups.contains("C") { continue }
+        out.push("- ${row.repo.name}：")
+        if row.official is .Some(s) { out.push(intro(s.what)) }
+        out.push("${version(row.repo)}\n")
     }
     for release in data.official.releases {
-        out.push("- ${data.official.core_name}：${release.tag}（${taiwan(release.at)?} 臺灣時間）\n")
+        let name = data.official.core_name
+        out.push("- ${name}：${release_link(name, release.tag)?}（${taiwan(release.at)?} 臺灣時間）\n")
     }
     out
 }
@@ -89,12 +107,17 @@ priv fn review(date: str, rows: Vec<Row>, selection: Selection) -> str {
         let row = rows[i]
         let groups = std.text.join(row.groups, "、")
         out.push("| ${groups} | `${row.repo.name}` | ${row.repo.stars} | ")
+        let terms = if row.terms.is_empty() { "—" } else { "用語待修：${std.text.join(row.terms, "、")}" }
+        if row.groups.contains("C") {
+            let status = if row.official.is_some() { "官方動態" } else { "官方摘要評估失敗，僅列快照連結" }
+            out.push("— | — | — | — | — | 不評分、不排序 | ${status} | ${terms} |\n")
+            continue
+        }
         if row.evaluation is .Some(e) {
             out.push("${e.evidence.score} | ${e.candor.score} | ${e.tryable.score} | ${e.hype.score} | ${total(e)} | ")
         } else {
             out.push("— | — | — | — | — | ")
         }
-        let terms = if row.terms.is_empty() { "—" } else { "用語待修：${std.text.join(row.terms, "、")}" }
         let failed = disqualification(row)
         let status = if failed.is_empty() { "是" } else { "否：${failed}" }
         out.push("${status} | ${selection.decisions[i]} | ${terms} |\n")
@@ -102,6 +125,7 @@ priv fn review(date: str, rows: Vec<Row>, selection: Selection) -> str {
     out.push(ranking_notes(selection))
     out.push("\n## 分項理由與疑慮\n")
     for row in rows {
+        if row.groups.contains("C") { continue }
         out.push("\n### ${row.repo.name}\n\n")
         let .Some(e) = row.evaluation else { out.push("評估失敗，無分項理由與 flags。\n"); continue }
         out.push("- evidence：${prose(e.evidence.reason)}\n- candor：${prose(e.candor.reason)}\n")

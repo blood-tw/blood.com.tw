@@ -1,0 +1,106 @@
+namespace writer
+
+priv fn official_job() -> Job {
+    let job = sample_job()
+    job.groups = ["C"]
+    job.repo.name = "anomalyco/demo"
+    job.repo.license = .Some("MIT")
+    job
+}
+
+priv fn official_report() -> Report {
+    let data = sample_report()
+    data.main = []
+    data.official.repos.push(official_job().repo.clone())
+    data.official.core_name = "anomalyco/blood"
+    data.official.releases.push(Release { tag: "v0.0.30", at: "2027-01-01T02:42:17Z" })
+    data
+}
+
+test "官方倉庫只請求 what，沿用用語檢查，排除舊評分快取與排序，版本連結由程式組合" {
+    provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test } {
+        let data = official_report()
+        let jobs: Vec<Job> = [official_job()]
+        let dir = "${WORK}/evals-${data.date}"
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.write_text(cache_path(dir, jobs[0].repo), std.json.encode(example()))?
+        let stats = Stats {}
+        let rows = evaluate(fake_api(), "不要送出評分提示", jobs, [], data.date, false, mut stats)?
+        let picks = rank(fake_api(), "rank", rows, mut stats)
+        assert rows.is_empty() && picks.picked.is_empty() && stats.calls == 0
+        let summary = Summary { what: "README 提到這是日曆。可匯出數據。" }
+        answer(std.json.encode(summary))
+        append_official(fake_api(), "只輸出 what", jobs, [Term { term: "數據" }], data.date, false, mut stats, mut rows)?
+        assert stats.calls == 1 && stats.ranking_calls == 0 && stats.cached == 0
+        let assert .Json { data: body } = http.ClientStubCtrl.requests()[0].body
+        assert body.contains("只輸出 what") && body.contains("Calendar preview") && !body.contains("v0.0.30")
+        assert rows[0].evaluation.is_none() && eligible(rows).main.is_empty() && eligible(rows).small.is_empty()
+        let notes = review(data.date, rows, picks)
+        assert notes.contains("— | — | — | — | — | 不評分、不排序 | 官方動態 | 用語待修：數據")
+        assert !notes.contains("評估失敗") && !notes.contains("### anomalyco/demo")
+        let article = draft(data, rows, picks)?
+        assert article.contains("- anomalyco/demo：${summary.what}[快照版本](https://github.com/anomalyco/demo/tree/${TEST_SHA}) · 17 星 · 授權：MIT\n")
+        assert article.ends_with("- anomalyco/blood：[v0.0.30](https://github.com/anomalyco/blood/releases/tag/v0.0.30)（2027-01-01 10:42:17 臺灣時間）\n")
+        let path = cache_path("${WORK}/official-${data.date}", jobs[0].repo)
+        assert std.sys.Fs.read_text(path)? == std.json.encode(summary)
+        let again: Vec<Row> = []
+        append_official(fake_api(), "what", jobs, [], data.date, true, mut stats, mut again)?
+        assert draft(data, again, picks)? == article && stats.cached == 1 && http.ClientStubCtrl.request_count() == 1
+    }
+}
+
+test "官方摘要拒絕空句、超過兩句、連結與額外評分欄位，版本標籤不得改寫連結" {
+    assert valid_summary(Summary { what: "作者表示這是日曆。" })
+    for bad in ["", "。", "一。二。三。", "一。。", "一。二？三。", "參考 https://invalid.test。", "一。\n二。"] {
+        assert !valid_summary(Summary { what: bad.clone() })
+    }
+    assert (try std.json.decode<Summary>(std.json.encode(example()))) is .Err(_)
+    assert release_link("anomalyco/blood", "v1.2.3-rc.1+build")?.ends_with("/releases/tag/v1.2.3-rc.1%2Bbuild)")
+    assert (try release_link("anomalyco/blood", "v1](bad)")) is .Err(_)
+    assert (try release_link("../bad", "v1")) is .Err(_)
+}
+
+test "官方摘要連線或驗證失敗時保留原有快照版本，審稿表註明，不寫入無效快取" {
+    provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test } {
+        let data = official_report()
+        http.ClientStubCtrl.on_post(PATH, 503u16, "unavailable")
+        for i in 0..2 {
+            if i == 1 { answer(std.json.encode(example())) }
+            let stats = Stats {}
+            let rows: Vec<Row> = []
+            let picks = choose(rows, Ranking { main: [], small: [] }, false)
+            append_official(fake_api(), "what", [official_job()], [], data.date, false, mut stats, mut rows)?
+            assert stats.failures == 2 && stats.calls == 2 && stats.skipped == 1
+            assert !std.sys.Fs.exists(cache_path("${WORK}/official-${data.date}", rows[0].repo))?
+            let article = draft(data, rows, picks)?
+            assert article.contains("- anomalyco/demo：${version(rows[0].repo)}\n") && article.contains("[v0.0.30]")
+            assert review(data.date, rows, picks).contains("官方摘要評估失敗，僅列快照連結")
+        }
+    }
+}
+
+test "只更新官方動態時沿用 A、B 快取、略過紀錄與排名；版本、評估或名次不符就停止" {
+    provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test } {
+        let jobs: Vec<Job> = [sample_job(), sample_job(), official_job()]
+        jobs[1].repo.name = "other/demo"
+        jobs[1].groups = ["B"]
+        let date = "2027-01-01"
+        let dir = "${WORK}/evals-${date}"
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.write_text(cache_path(dir, jobs[0].repo), std.json.encode(example()))?
+        let stats = Stats {}
+        let rows = evaluate(fake_api(), "system", jobs, [], date, false, mut stats, true)?
+        assert rows.len() == 2 && stats.skipped == 1 && stats.cached == 1 && stats.calls == 0
+        let key = fingerprint("candidates", rows)
+        let saved = SavedRanking { fingerprint: key.clone(), order: by_score(rows), fallback: true }
+        let text = std.json.encode(saved)
+        let picks = restore_order(text, key, rows)?
+        assert picks.fallback && picks.picked == [0u64]
+        assert (try restore_order(text, fingerprint("other", rows), rows)) is .Err(_)
+        saved.order.main = []
+        assert (try restore_order(std.json.encode(saved), key, rows)) is .Err(_)
+        rows[1].evaluation = .Some(example())
+        assert (try restore_order(text, fingerprint("candidates", rows), rows)) is .Err(_)
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}

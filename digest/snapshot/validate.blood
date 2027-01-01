@@ -1,0 +1,106 @@
+namespace snapshot
+
+@derive(Show)
+priv struct SnapshotError { why: str }
+
+// 下游需要的欄位都在此檢查；額外欄位保留在原始快照。
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Source {
+    schema_version: u64
+    captured_at: str
+    totals: Totals
+    core: Core
+    repos: Vec<Repo>
+}
+
+@derive(std.Json, Copy)
+priv struct Totals { repos: u64 }
+@derive(std.Json)
+priv struct Core { name: str, releases: Vec<Release> }
+@derive(std.Json)
+priv struct Release { tag: str, at: str }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Repo {
+    name: str
+    owner: str
+    group: str
+    archived: bool
+    created_at: str
+    commit: str
+    stars: i64
+    blood_share: f64
+    lines: i64
+    code_lines: u64
+    test_lines: u64
+    generated_lines: u64
+    vendor_lines: u64
+    shared_lines: u64
+    license: Option<str>
+    description: Option<str>
+}
+
+priv fn target_date(input: str, now: std.time.Timestamp) -> str fails { SnapshotError } {
+    if input.is_empty() {
+        let today = std.time.at_offset(now, 8 * 3600).date
+        return std.time.format_date(std.time.add_days(today, -1))
+    }
+    if input.len() != 10 || (try std.time.parse_date(input)) is .Err(_) {
+        fail SnapshotError { why: "無效的臺灣日期：${input}，請使用 YYYY-MM-DD" }
+    }
+    input.clone()
+}
+
+priv fn timestamp(value: str, field: str) -> std.time.Timestamp fails { SnapshotError } {
+    std.time.parse_rfc3339(value) catch {
+        _ => fail SnapshotError { why: "${field} 時間格式錯誤" },
+    }
+}
+
+priv fn require_complete_day(captured: str, date: str) fails { SnapshotError } {
+    // 臺灣次日 00:00 對應目標日 16:00 UTC；等於截止時刻也不接受。
+    let end = "${date}T16:00:00Z"
+    if timestamp(captured, "capturedAt")? <= timestamp(end, "目標日期")? {
+        fail SnapshotError { why: "${date} 臺灣時間尚未結束或快照太舊：capturedAt ${captured} 必須晚於 ${end}。" }
+    }
+}
+
+priv fn validate(text: str, previous: u64) -> Source fails { SnapshotError } {
+    let source = std.json.decode<Source>(text) catch {
+        err => fail SnapshotError { why: "快照缺少必要欄位或 JSON 格式不符：${err.format()}" },
+    }
+    if source.schema_version != 1 {
+        fail SnapshotError { why: "不支援 schemaVersion ${source.schema_version}，必須是 1" }
+    }
+    let count = source.repos.len()
+    if count == 0 || source.totals.repos != count {
+        fail SnapshotError { why: "倉庫清單為空或數量不符：totals.repos=${source.totals.repos}，實際 ${count}" }
+    }
+    if count < previous - previous / 5 {
+        fail SnapshotError { why: "倉庫數由 ${previous} 降至 ${count}，減少超過 20%" }
+    }
+    timestamp(source.captured_at, "capturedAt")?
+    if source.core.name.trim().is_empty() { fail SnapshotError { why: "core.name 不得為空" } }
+    for release in source.core.releases {
+        if release.tag.trim().is_empty() || !utc_second(release.at) { fail SnapshotError { why: "core.releases 的 tag 或 at 無效" } }
+    }
+    let names: Set<str> = std.Set.new()
+    for r in source.repos {
+        if r.name.is_empty() || r.owner.is_empty() || r.group.is_empty() || !names.insert(std.text.ascii_lower_str(r.name)) {
+            fail SnapshotError { why: "倉庫名稱重複或 name、owner、group 為空：${r.name}" }
+        }
+        if !utc_second(r.created_at) || r.lines <= 0 || r.stars < 0 || r.blood_share < 0.0 || r.blood_share > 1.0 {
+            fail SnapshotError { why: "${r.name} 的 createdAt、lines、stars 或 bloodShare 無效" }
+        }
+        if (r.commit.len() != 40 && r.commit.len() != 64) || std.text.find_byte_from(r.commit, 0, { b => !std.text.is_ascii_hexdigit(b) }).is_some() {
+            fail SnapshotError { why: "${r.name} 的 commit 不是完整 SHA" }
+        }
+    }
+    source
+}
+
+// 篩選套件會以固定寬度的 UTC 時間字串比較區間。
+priv fn utc_second(value: str) -> bool {
+    value.len() == 20 && value.ends_with("Z") && (try std.time.parse_rfc3339(value)) is .Ok(_)
+}

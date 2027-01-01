@@ -27,9 +27,9 @@ priv struct Report {
 
 priv struct Job { repo: Repo, groups: Vec<str>, snapshot: str = "", files: str = "", readme: str = "" }
 
-priv fn check_repo(r: Repo) -> bool {
-    let parts = r.name.split("/")
-    if parts.len() != 2 || r.commit_sha.len() != 40 { return false }
+priv fn valid_name(name: str) -> bool {
+    let parts = name.split("/")
+    if parts.len() != 2 || parts[0].contains("__") { return false }
     for part in parts {
         if part.is_empty() || part == "." || part == ".." { return false }
         for i in 0..part.len() {
@@ -37,6 +37,11 @@ priv fn check_repo(r: Repo) -> bool {
             if !std.text.is_ascii_alnum(b) && b != '-' && b != '_' && b != '.' { return false }
         }
     }
+    true
+}
+
+priv fn check_repo(r: Repo) -> bool {
+    if !valid_name(r.name) || (r.commit_sha.len() != 40 && r.commit_sha.len() != 64) { return false }
     for i in 0..r.commit_sha.len() {
         if !std.text.is_ascii_hexdigit(r.commit_sha.byte(i)) { return false }
     }
@@ -85,7 +90,7 @@ priv fn prepare(data: Report, snapshot: str) -> Vec<Job> needs { std.sys.Fs }
         let license = row.str_or("license", "")?.trim()
         if !license.is_empty() && !plain(license) { fail WriteError { why: "${name} 的快照授權欄位不是安全的單行文字" } }
         jobs[i].repo.license = if license.is_empty() { .None } else { .Some(move license) }
-        let base = std.path.join("${WORK}/readmes-${data.date}", name.replace("/", "__"))
+        let base = std.path.join("${WORK}/readmes-${data.date}", "${name.replace("/", "__")}--${jobs[i].repo.commit_sha}")
         let files = std.sys.Fs.read_text("${base}.files.txt")?
         let readme = if std.sys.Fs.exists("${base}.missing.txt")? { "（未提供 README）" } else {
             // 前一階段按位元組截斷，末尾可能有不完整的 UTF-8 字元。

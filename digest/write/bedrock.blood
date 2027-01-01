@@ -6,7 +6,14 @@ priv struct Config { @std.Json(rename: "region") aws_region: str, model: str }
 // 不衍生 Show 或 Json。金鑰只交給 HTTP 標頭，絕不拼入提示詞或診斷。
 priv struct Bedrock { url: str, token: str }
 @derive(Copy)
-priv struct Stats { calls: u64 = 0, failures: u64 = 0, skipped: u64 = 0, cached: u64 = 0, ranking_calls: u64 = 0 }
+priv struct Stats {
+    calls: u64 = 0
+    failures: u64 = 0
+    skipped: u64 = 0
+    cached: u64 = 0
+    ranking_calls: u64 = 0
+    ranking_failures: u64 = 0
+}
 priv struct WriteError { why: str }
 
 priv fn endpoint(config: Config) -> str fails { WriteError } {
