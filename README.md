@@ -29,7 +29,8 @@ Blood 目前是 pre-alpha，1.0 之前不保證向後相容。這裡的教學和
 ## 目錄
 
 ```
-index.html   目前的首頁
+public/         目前的首頁（靜態檔）
+wrangler.jsonc  Cloudflare 部署設定
 content/     中文內容（Markdown），與網站程式分開存放
 site/        用 Blood 寫的網站程式
 ```
