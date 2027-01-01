@@ -201,9 +201,10 @@ test "Bedrock 回顯金鑰時遮蔽 HTTP 錯誤，回傳狀態與內容，不把
     }
 }
 
-test "評估成功即存檔，重跑命中快取且只送出一次排序請求，排序不含 README 或 flags" {
+test "重跑命中快取且只送出一次排序請求，包含 flags 但不附整份 README" {
     provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test } {
         let jobs: Vec<Job> = [sample_job()]
+        jobs[0].readme.push("\nREADME-only details")
         let e = example()
         e.flags = ["README「Calendar preview」缺少授權條款。"]
         answer(std.json.encode(e))
@@ -223,7 +224,8 @@ test "評估成功即存檔，重跑命中快取且只送出一次排序請求�
         assert requests.len() == 2
         let assert .Json { data } = requests[1].body
         let sent = std.json.decode<Request>(data)?.messages[0].content[0].text.clone()
-        assert !sent.contains("Calendar preview") && !sent.contains("flags") && !sent.contains(FAKE)
+        let pool = std.json.decode<Pool>(sent)?
+        assert pool.main[0].flags == e.flags && !sent.contains("README-only details") && !sent.contains(FAKE)
         assert sent.contains(e.what) && sent.contains(e.why) && sent.contains(e.hype.reason) && sent.contains("stars")
         let missing: Option<Vec<Row>> = try evaluate(fake_api(), "system", jobs, [], "2027-01-01", true, mut second)
         assert missing.is_none()
@@ -239,6 +241,7 @@ test "排序名單逐組驗證缺漏、多出、重複、跨組、空白理由�
     let pool = eligible(rows)
     let order = by_score(rows)
     assert valid_order(order, pool) && pool.small.len() == 2 && pool.main.len() == 2
+    assert std.json.encode(pool).count("\"flags\":[]") == 4
     order.main.truncate(1)
     assert !valid_order(order, pool)
     order = by_score(rows)
@@ -301,11 +304,30 @@ test "C 清單為空，程式產生檔頭、統計、完整版本連結、星數
         let notes = review("2026-12-31", rows, chosen)
         assert article.starts_with("---\ntitle: Blood 專案精選日報｜2026-12-31\n")
         assert article.contains("889 個新倉庫") && article.contains("2027-01-01 22:23:16")
-        assert article.contains("https://github.com/maker/demo/tree/${TEST_SHA}") && article.contains("17 星")
+        assert article.contains("[快照版本](https://github.com/maker/demo/tree/${TEST_SHA}) · 17 星 · 授權：未標示\n")
         assert article.contains("本日無新的官方倉庫或版本。")
         assert notes.contains("是（A）") && notes.contains("列出建置步驟。") && notes.contains("| 2 | 2 | 3 | 0 | 7 |")
         assert !article.contains(FAKE) && !notes.contains(FAKE) && stats.calls == 1 && stats.failures == 0
         assert http.ClientStubCtrl.request_count() == 1
+    }
+}
+
+test "授權只取快照，空白、null 或缺少欄位時未標示，拒絕多行授權" {
+    provide { std.sys.MemFs } {
+        let data = sample_report()
+        data.main[0].license = .Some("MIT")
+        let dir = "${WORK}/readmes-${data.date}"
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.write_text("${dir}/maker__demo.md", "License: MIT")?
+        std.sys.write_text("${dir}/maker__demo.files.txt", "LICENSE\n")?
+        let json = "{\"capturedAt\":\"${data.captured_at}\",\"repos\":[{\"name\":\"maker/demo\",\"stars\":17,\"commit\":\"${TEST_SHA}\",\"license\":VALUE}]}"
+        for value in ["null", "\"\"", "\"   \"", "\"Apache-2.0\""] {
+            let jobs = prepare(data, json.replace("VALUE", value))?
+            let label = if value == "\"Apache-2.0\"" { "Apache-2.0" } else { "未標示" }
+            assert version(jobs[0].repo) == "[快照版本](https://github.com/maker/demo/tree/${TEST_SHA}) · 17 星 · 授權：${label}"
+        }
+        let invalid: Option<Vec<Job>> = try prepare(data, json.replace("VALUE", "\"MIT\\n## forged\""))
+        assert invalid.is_none()
     }
 }
 
@@ -324,6 +346,7 @@ test "假快照核對 SHA，跨清單只評估一次，外部資料不能關閉 
         let json = "{\"capturedAt\":\"${data.captured_at}\",\"repos\":[{\"name\":\"maker/demo\",\"stars\":17,\"commit\":\"${TEST_SHA}\"}]}"
         let jobs = prepare(data, json)?
         assert jobs.len() == 1 && jobs[0].groups == ["A", "B"]
+        assert version(jobs[0].repo).ends_with("授權：未標示")
         assert delimit(jobs[0]).count("<<<END_UNTRUSTED_README>>>") == 1 && !delimit(jobs[0]).contains(FAKE)
         assert (try endpoint(Config { aws_region: "us-east-1.example.org/", model: "malicious" })) is .Err(_)
     }

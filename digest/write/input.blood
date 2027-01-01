@@ -4,7 +4,7 @@ priv const WORK: str = "../../target/digest-work"
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
-priv struct Repo { name: str, commit_sha: str, stars: u64 }
+priv struct Repo { name: str, commit_sha: str, stars: u64, license: Option<str> = .None }
 @derive(std.Json)
 priv struct Counts { steps: Vec<u64> }
 @derive(std.Json)
@@ -81,6 +81,10 @@ priv fn prepare(data: Report, snapshot: str) -> Vec<Job> needs { std.sys.Fs }
         if row.field("commit")?.as_str()? != jobs[i].repo.commit_sha || row.field("stars")?.as_u64()? != jobs[i].repo.stars {
             fail WriteError { why: "${name} 的快照版本或星數不符" }
         }
+        // 授權標示以這份快照為準，不從候選清單或評估推斷。
+        let license = row.str_or("license", "")?.trim()
+        if !license.is_empty() && !plain(license) { fail WriteError { why: "${name} 的快照授權欄位不是安全的單行文字" } }
+        jobs[i].repo.license = if license.is_empty() { .None } else { .Some(move license) }
         let base = std.path.join("${WORK}/readmes-${data.date}", name.replace("/", "__"))
         let files = std.sys.Fs.read_text("${base}.files.txt")?
         let readme = if std.sys.Fs.exists("${base}.missing.txt")? { "（未提供 README）" } else {

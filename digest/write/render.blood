@@ -6,7 +6,8 @@ priv fn taiwan(at: str) -> str fails { std.Malformed } {
 }
 
 priv fn version(r: Repo) -> str {
-    "[快照版本](https://github.com/${r.name}/tree/${r.commit_sha}) · ${r.stars} 星"
+    let license = r.license.clone().unwrap_or("未標示")
+    "[快照版本](https://github.com/${r.name}/tree/${r.commit_sha}) · ${r.stars} 星 · 授權：${license}"
 }
 
 // 提示詞無法保證每次都遵守。只處理模型的文字，保留程式產生的名稱、版本、日期和星數。
@@ -51,7 +52,9 @@ priv fn draft(data: Report, rows: Vec<Row>, selection: Selection) -> str fails {
     if data.official.repos.is_empty() && data.official.releases.is_empty() {
         out.push("本日無新的官方倉庫或版本。\n")
     }
-    for r in data.official.repos { out.push("- ${r.name}：${version(r)}\n") }
+    for row in rows {
+        if row.groups.contains("C") { out.push("- ${row.repo.name}：${version(row.repo)}\n") }
+    }
     for release in data.official.releases {
         out.push("- ${data.official.core_name}：${release.tag}（${taiwan(release.at)?} 臺灣時間）\n")
     }

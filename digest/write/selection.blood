@@ -1,6 +1,6 @@
 namespace writer
 
-// 排序請求只列出可比較的欄位；flags 含 README 引文，不送出。
+// 排序只送出評估內容（含 flags 的短引文）、名稱及星數。
 @derive(std.Json)
 priv struct Candidate {
     name: str
@@ -8,6 +8,7 @@ priv struct Candidate {
     what: str
     why: str
     limits: str
+    flags: Vec<str>
     evidence: Rating
     candor: Rating
     tryable: Rating
@@ -59,7 +60,7 @@ priv fn eligible(rows: Vec<Row>) -> Pool {
         let .Some(e) = row.evaluation else { continue }
         let candidate = Candidate {
             name: row.repo.name.clone(), stars: row.repo.stars, what: e.what.clone(), why: e.why.clone(), limits: e.limits.clone(),
-            evidence: e.evidence.clone(), candor: e.candor.clone(), tryable: e.tryable.clone(), hype: e.hype.clone()
+            flags: e.flags.clone(), evidence: e.evidence.clone(), candor: e.candor.clone(), tryable: e.tryable.clone(), hype: e.hype.clone()
         }
         if row.groups.contains("A") { pool.main.push(candidate.clone()) }
         if row.groups.contains("B") { pool.small.push(move candidate) }
