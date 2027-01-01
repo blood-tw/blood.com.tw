@@ -1,0 +1,115 @@
+namespace digest
+
+priv fn estimate(r: Repo) -> u64 {
+    // 扣項可能重疊，每次扣減都以零為下限。
+    r.code_lines.saturating_sub(r.test_lines).saturating_sub(r.generated_lines)
+        .saturating_sub(r.vendor_lines).saturating_sub(r.shared_lines)
+}
+
+priv fn has_description(description: Option<str>) -> bool {
+    let .Some(text) = description else { return false }
+    for c in text.chars() {
+        // Python str.strip() 也視 U+001C 至 U+001F 為空白。
+        if !std.text.is_whitespace(c) && (c < 28 || c > 31) { return true }
+    }
+    false
+}
+
+priv fn candidate(r: Repo, rank: u64) -> Candidate {
+    let commit = ""
+    for c in r.commit.chars() {
+        if std.text.char_count(commit) == 8 { break }
+        std.text.push_char(mut commit, c)
+    }
+    Candidate {
+        rank: rank, name: r.name.clone(), commit: move commit, stars: r.stars,
+        blood_share: r.blood_share, estimate: estimate(r), created_at: r.created_at.clone(),
+        license: r.license.clone(), description: r.description.clone().unwrap_or("")
+    }
+}
+
+// 快照的 createdAt 與 at 都是固定寬度的 UTC 字串。
+priv fn in_day(at: str, start: str, end: str) -> bool {
+    start <= at && at < end
+}
+
+priv fn by_size(a: Repo, b: Repo) -> std.Ordering {
+    let order = estimate(b).cmp(estimate(a))
+    if order is .Equal { std.text.cmp(a.name, b.name) } else { order }
+}
+
+priv fn select(data: Snapshot, day: std.time.Date) -> Report fails { DigestError } {
+    // 臺灣午夜是前一天 UTC 16:00。曆日運算涵蓋跨年、跨月和閏日。
+    let date = std.time.format_date(day)
+    let yesterday = std.time.format_date(std.time.add_days(day, -1))
+    let start = "${yesterday}T16:00:00Z"
+    let end = "${date}T16:00:00Z"
+    let counts = Counts {}
+    let official = Official { core_name: data.core.name.clone() }
+    let starred: Vec<u64> = []
+    let small: Vec<u64> = []
+    for i in 0..data.repos.len() {
+        let r = data.repos[i]
+        if !in_day(r.created_at, start, end) { continue }
+        if r.lines <= 0 { fail DigestError { why: "${r.name} 的 lines 必須大於零" } }
+        counts.steps[0] += 1
+        if r.group != "community" {
+            official.repos.push(candidate(r, official.repos.len() + 1))
+            continue
+        }
+        if r.archived { continue }
+        counts.steps[1] += 1
+        if r.blood_share < 0.50 { continue }
+        counts.steps[2] += 1
+        // 2 * n < lines 等價於 n <= (lines - 1) / 2，避免倍增溢位。
+        let limit = (r.lines.to_u64() - 1) / 2
+        if r.generated_lines.saturating_add(r.vendor_lines) > limit { continue }
+        counts.steps[3] += 1
+        if r.shared_lines > limit { continue }
+        counts.steps[4] += 1
+        if estimate(r) < 500 { continue }
+        counts.steps[5] += 1
+        if !has_description(r.description) { continue }
+        counts.steps[6] += 1
+        // A、B 都從第 7 步分流，可同時入選。
+        if r.stars >= 1 { starred.push(i) }
+        if r.stars >= 0 && r.stars <= 2 { small.push(i) }
+    }
+
+    counts.steps[7] = starred.len()
+    starred.sort_by { i, j =>
+        let a = data.repos[i]
+        let b = data.repos[j]
+        if a.stars == b.stars { by_size(a, b) } else { b.stars.cmp(a.stars) }
+    }
+    let owners: Set<str> = std.Set.new()
+    let main_list: Vec<Candidate> = []
+    for i in starred {
+        let r = data.repos[i]
+        // GitHub 擁有者帳號使用 ASCII，大小寫折疊等同轉小寫。
+        if !owners.insert(std.text.ascii_lower_str(r.owner)) { continue }
+        if main_list.len() < 10 {
+            main_list.push(candidate(r, main_list.len() + 1))
+        }
+    }
+    counts.steps[8] = owners.len()
+    counts.main = main_list.len()
+
+    counts.small_pool = small.len()
+    small.sort_by { i, j => by_size(data.repos[i], data.repos[j]) }
+    small.truncate(15)
+    let small_list: Vec<Candidate> = []
+    for i in small { small_list.push(candidate(data.repos[i], small_list.len() + 1)) }
+    counts.small = small_list.len()
+
+    for v in data.core.releases {
+        if in_day(v.at, start, end) { official.releases.push(v.clone()) }
+    }
+    counts.official = official.repos.len()
+    counts.releases = official.releases.len()
+    Report {
+        date: move date, start_utc: move start, end_utc: move end,
+        captured_at: data.captured_at.clone(), total_repos: data.repos.len(), counts: move counts,
+        main: move main_list, small: move small_list, official: move official
+    }
+}

@@ -1,0 +1,7 @@
+Package {
+    name: "digest"
+    toolchain: "0.0.30"
+    entry: "digest.main"
+    src: "."
+    caps: [.Fs]
+}

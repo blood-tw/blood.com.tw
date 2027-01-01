@@ -1,0 +1,138 @@
+namespace digest
+
+priv fn repo(owner: str, project: str, stars: i64 = 1, code: u64 = 500) -> Repo {
+    Repo {
+        name: "${owner}/${project}", owner: owner.clone(), group: "community", archived: false,
+        created_at: "2026-12-31T16:00:00Z", commit: "abcd1234ef56", stars: stars,
+        blood_share: 0.5, lines: 2000, code_lines: code, test_lines: 0, generated_lines: 0,
+        vendor_lines: 0, shared_lines: 0, license: .None, description: .Some("  測試 | 專案  ")
+    }
+}
+
+priv fn snapshot(move repos: Vec<Repo>) -> Snapshot {
+    Snapshot {
+        captured_at: "2027-01-02T00:00:00Z", repos: move repos,
+        core: Core { name: "official/core", releases: [] }
+    }
+}
+
+test "臺灣元旦跨年，起點納入、終點排除，官方倉庫和版本保持快照順序" {
+    let first = repo("official", "z")
+    first.group = "anomaly"
+    first.archived = true
+    first.description = .None
+    first.shared_lines = 1000
+    let last = repo("official", "a")
+    last.group = "core"
+    last.created_at = "2027-01-01T15:59:59Z"
+    let before = repo("a", "before")
+    before.created_at = "2026-12-31T15:59:59Z"
+    before.lines = 0
+    let after = repo("b", "after")
+    after.created_at = "2027-01-01T16:00:00Z"
+    let data = snapshot([move first, move last, move before, move after])
+    data.core.releases = [
+        Release { tag: "before", at: "2026-12-31T15:59:59Z" },
+        Release { tag: "v2", at: "2027-01-01T15:59:59Z" },
+        Release { tag: "v1", at: "2026-12-31T16:00:00Z" },
+        Release { tag: "after", at: "2027-01-01T16:00:00Z" }
+    ]
+    let report = select(data, std.time.parse_date("2027-01-01")?)?
+    assert report.start_utc == "2026-12-31T16:00:00Z" && report.end_utc == "2027-01-01T16:00:00Z"
+    assert report.total_repos == 4 && report.counts.steps[0] == 2
+    assert report.main.is_empty() && report.small.is_empty()
+    assert report.counts.official == 2 && report.counts.releases == 2
+    let c = report.official
+    assert c.core_name == "official/core"
+    assert c.repos[0].name == "official/z" && c.repos[1].name == "official/a"
+    assert c.repos[0].estimate == 0 && c.repos[0].description == ""
+    assert c.releases[0].tag == "v2" && c.releases[1].tag == "v1"
+}
+
+test "三月一日的區間涵蓋閏日，空快照輸出空清單" {
+    let report = select(snapshot([]), std.time.parse_date("2024-03-01")?)?
+    assert report.start_utc == "2024-02-29T16:00:00Z"
+    assert report.end_utc == "2024-03-01T16:00:00Z"
+    assert report.counts.steps == [0, 0, 0, 0, 0, 0, 0, 0, 0]
+}
+
+test "每步門檻和扣項：比例恰為一半、奇數行、E 為 499 和 500、空白說明" {
+    let archived = repo("a", "archived")
+    archived.archived = true
+    let minority = repo("b", "minority")
+    minority.blood_share = 0.499
+    let generated = repo("c", "generated", 1, 2000)
+    generated.generated_lines = 600
+    generated.vendor_lines = 400
+    let shared = repo("d", "shared", 1, 2000)
+    shared.shared_lines = 1000
+    let valid = repo("e", "valid", 1, 1520)
+    valid.lines = 2001
+    valid.generated_lines = 600
+    valid.vendor_lines = 400
+    valid.test_lines = 15
+    valid.shared_lines = 5
+    let short = valid.clone()
+    short.test_lines = 16
+    let blank = repo("f", "blank")
+    blank.description = .Some(" \n\t　 ")
+    let missing = repo("g", "missing")
+    missing.description = .None
+    let data = snapshot([move archived, move minority, move generated, move shared,
+        move short, move blank, move missing, move valid])
+    let report = select(data, std.time.parse_date("2027-01-01")?)?
+    assert report.counts.steps == [8, 7, 6, 5, 4, 3, 1, 1, 1]
+    let a = report.main[0]
+    assert a.name == "e/valid" && a.estimate == 500 && a.commit == "abcd1234"
+    assert a.license is .None && a.description == "  測試 | 專案  "
+    assert report.small[0].name == a.name
+}
+
+test "A 依星數、E、全名排序後才去重，B 只看 E 和全名並保留同一擁有者" {
+    let data = snapshot([
+        repo("Alice", "b", 1, 900), repo("b", "a", 2, 600), repo("a", "z", 2, 600),
+        repo("alice", "a", 2, 700), repo("c", "a", 3, 500), repo("z", "zero", 0, 900)
+    ])
+    let report = select(data, std.time.parse_date("2027-01-01")?)?
+    assert report.counts.steps[7] == 5 && report.counts.steps[8] == 4
+    assert report.main.map({ r => r.name.clone() }) == ["c/a", "alice/a", "a/z", "b/a"]
+    assert report.small.map({ r => r.name.clone() }) == ["Alice/b", "z/zero", "alice/a", "a/z", "b/a"]
+}
+
+test "截斷前仍計算全部擁有者與小專案" {
+    let repos: Vec<Repo> = []
+    for i in 0..16 { repos.push(repo("owner${i}", "project", 1, 500 + i)) }
+    let report = select(snapshot(move repos), std.time.parse_date("2027-01-01")?)?
+    assert report.counts.steps[8] == 16 && report.counts.small_pool == 16
+    assert report.main.len() == 10 && report.main[9].estimate == 506 && report.main[9].rank == 10
+    assert report.small.len() == 15 && report.small[14].estimate == 501 && report.small[14].rank == 15
+}
+
+test "區間內即使是官方倉庫，lines 不為正數也拒絕整份快照" {
+    let bad = repo("official", "empty")
+    bad.group = "core"
+    bad.lines = 0
+    let day = std.time.parse_date("2027-01-01")?
+    assert (try select(snapshot([move bad]), day)) is .Err(_)
+}
+
+test "用記憶體檔案系統讀取指定路徑、驗證日期並產生候選 JSON" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("../target")?
+        let data = snapshot([repo("owner", "demo")])
+        std.sys.write_text("../target/fake data.json", std.json.encode(data))?
+        std.sys.write_text("../target/digest-request.txt", "target/fake data.json\n2027-02-29\n")?
+        let rejected = try { main()?; false } catch {
+            DigestError { .. } => true,
+            _ => ?,
+        }
+        assert rejected
+        std.sys.write_text("../target/digest-request.txt", "target/fake data.json\n2027-01-01\n")?
+        main()?
+        let json = std.sys.Fs.read_text("../target/digest-work/candidates-2027-01-01.json")?
+        let report = std.json.decode<Report>(json)?
+        assert report.captured_at == data.captured_at && report.main[0].name == "owner/demo"
+        assert report.counts.main == 1 && report.counts.small == 1
+        assert json.contains("\"E\": 500") && json.contains("\"license\": null")
+    }
+}
