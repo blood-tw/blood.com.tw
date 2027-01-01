@@ -38,7 +38,7 @@ a:hover { text-decoration-thickness: 2px; }
 :focus-visible { outline: 2px solid var(--red); outline-offset: .25rem; }
 .skip { position: absolute; top: -6rem; padding: .5rem; background: var(--paper); }
 .skip:focus { top: .5rem; }
-header, header nav, .home ul { display: flex; flex-wrap: wrap; align-items: center; }
+header, header nav, .home > ul { display: flex; flex-wrap: wrap; align-items: center; }
 header {
   justify-content: space-between;
   gap: .75rem 2rem;
@@ -79,9 +79,9 @@ footer { border-top: 1px solid var(--rule); padding: 1.6rem 0; color: var(--quie
 .home > p { max-width: 46em; text-wrap: pretty; }
 .home > p:first-of-type { font-size: 1.15rem; }
 .home strong { white-space: nowrap; font-weight: 620; }
-.home ul { padding: 0; gap: .6rem 1.45rem; list-style: none; margin: 2rem 0 0; font-size: .97rem; }
+.home > ul { padding: 0; gap: .6rem 1.45rem; list-style: none; margin: 2rem 0 0; font-size: .97rem; }
 .home li p { margin: 0; }
-.home li:first-child a {
+.home > ul li:first-child a {
   display: inline-block;
   padding: .46rem 1rem;
   border-radius: .35rem;
@@ -89,7 +89,11 @@ footer { border-top: 1px solid var(--rule); padding: 1.6rem 0; color: var(--quie
   color: var(--paper);
   text-decoration: none;
 }
-.home li:first-child a:hover { text-decoration: underline; }
+.home > ul li:first-child a:hover { text-decoration: underline; }
+.latest { margin-top: 3rem; border-top: 2px solid var(--red); }
+.latest h2 { margin: 1.25rem 0 .5rem; color: var(--red); font-size: 1rem; }
+.latest h3 { margin: 0 0 .65rem; font-size: 1.42rem; }
+.article .directory { grid-template-columns: 1fr; margin-top: 2rem; }
 .directory { display: grid; grid-template-columns: 1fr 1fr; column-gap: 3rem; margin-top: 3.7rem; }
 .directory a { border-top: 1px solid var(--rule); padding: 1.25rem 0 1.6rem; }
 .directory strong { white-space: normal; font-size: 1.15rem; }
@@ -129,8 +133,8 @@ td:last-child { white-space: nowrap; }
   header nav { width: 100%; justify-content: space-between; }
   .home h1 { font-size: clamp(1.55rem, 7.55vw, 2.65rem); }
   .home > p:first-of-type { font-size: 1.0625rem; }
-  .home ul { font-size: .88rem; gap: .7rem 1rem; }
-  .home li:first-child a { padding: .42rem .72rem; }
+  .home > ul { font-size: .88rem; gap: .7rem 1rem; }
+  .home > ul li:first-child a { padding: .42rem .72rem; }
   .directory { grid-template-columns: 1fr; margin-top: 3rem; }
   .directory a { padding: 1rem 0; }
   th, td { padding: .65rem .2rem; font-size: .85rem; }

@@ -2,7 +2,9 @@ namespace site
 
 priv const BRAND: str = "Blood 臺灣社群"
 
-priv fn listed(page: web.docs.Page) -> bool { page.slug != "index" && page.slug != "404" }
+priv fn listed(page: web.docs.Page) -> bool {
+    page.slug != "index" && page.slug != "404" && !is_digest(page.slug)
+}
 
 priv fn header(articles: [Article], current: str, mut v: web.View<()>) {
     v.link("#main", class: "skip") { v => v.text("跳到主要內容") }
@@ -21,20 +23,56 @@ priv fn header(articles: [Article], current: str, mut v: web.View<()>) {
     }
 }
 
+priv fn directory_entry(page: web.docs.Page, label: str, mut v: web.View<()>) {
+    v.link(page.path()) { v =>
+        v.strong { v => v.text(label) }
+        v.span { v => v.text(page.description) }
+    }
+}
+
 priv fn directory(articles: [Article], mut v: web.View<()>) {
     v.nav(class: "directory", label: "站內索引") { v =>
         for a in articles {
-            if listed(a.page) {
-                v.link(a.page.path()) { v =>
-                    v.strong { v => v.text(a.page.nav) }
-                    v.span { v => v.text(a.page.description) }
-                }
-            }
+            if listed(a.page) { directory_entry(a.page, a.page.nav, mut v) }
         }
     }
 }
 
-priv fn add_article(mut out: web.build.Site, articles: [Article], page: web.docs.Page, css: str) {
+priv fn latest_digest(articles: [Article], issues: [u64], mut v: web.View<()>) {
+    if issues.is_empty() { return }
+    let latest = articles[issues[0]].page
+    v.section(class: "latest") { v =>
+        v.h2 { v => v.text("最新日報") }
+        v.h3 { v => v.text(latest.title) }
+        v.p { v => v.text(latest.description) }
+        v.p { v => v.link(latest.path()) { v => v.text("閱讀本期") } }
+        if issues.len() > 1 {
+            v.ul { v =>
+                for i in 1..issues.len() {
+                    if i == 5 { break }
+                    let page = articles[issues[i]].page
+                    v.li { v => v.link(page.path()) { v => v.text(page.title) } }
+                }
+            }
+        }
+        v.link("/digest/") { v => v.text("所有日報") }
+    }
+}
+
+priv fn digest_archive(articles: [Article], issues: [u64], mut v: web.View<()>) {
+    if issues.is_empty() {
+        v.p { v => v.text("第一期即將刊出") }
+        return
+    }
+    v.nav(class: "directory", label: "歷期日報") { v =>
+        for i in issues {
+            let page = articles[i].page
+            directory_entry(page, page.title, mut v)
+        }
+    }
+}
+
+priv fn add_article(mut out: web.build.Site, articles: [Article], issues: [u64], page: web.docs.Page, css: str) {
     let missing = page.slug == "404"
     let route = if missing { "/404.html" } else { page.path() }
     let canonical = out.canonical(if missing { "/404" } else { route.clone() })
@@ -55,7 +93,14 @@ priv fn add_article(mut out: web.build.Site, articles: [Article], page: web.docs
             }
             let used: Vec<str> = ["main"]
             blocks(page.blocks, mut used, mut v)
-            if home { directory(articles, mut v) }
+            if home {
+                latest_digest(articles, issues, mut v)
+                directory(articles, mut v)
+            } else if page.slug == "digest" {
+                digest_archive(articles, issues, mut v)
+            } else if is_digest(page.slug) {
+                v.p { v => v.link("/digest/") { v => v.text("← 所有日報") } }
+            }
         }
         v.footer { v =>
             v.p { v =>

@@ -60,3 +60,58 @@ test "靜態內文不送出腳本，標題與錨點連結對應" {
     assert !page.has_tap && page.island_count == 0 && !page.html.contains("<script")
     assert page.html.contains("id=\"測試-2\"") && page.html.contains("href=\"#測試-2\"")
 }
+
+test "只有 digest- 加上完整的合法日期才是日報，列表頁和其他文章都不算" {
+    for slug in ["digest-2026-12-31", "digest-2027-01-01", "digest-2024-02-29"] {
+        assert is_digest(slug)
+    }
+    for slug in ["digest", "digest-", "news-2027-01-01", "digest-2027-1-01", "digest-2027-01-01-extra",
+        "digest-2027-02-29", "digest-2027-04-31", "digest-2027-13-01", "digest-2027-01-00"] {
+        assert !is_digest(slug)
+    }
+}
+
+test "日報按日期跨年由新到舊，首頁只列最新一期和前四期，列表保留全部標題與摘要" {
+    let all: Vec<Article> = []
+    for date in ["2026-12-30", "2027-01-01", "2026-12-28", "2026-12-31", "2026-12-27", "2026-12-29"] {
+        let source = "---\ntitle: 第 ${date} 期\nnav: 短標題\ndescription: 摘要 ${date}\n---\n"
+        all.push(parse_article("digest-${date}", source)?)
+    }
+    all[4].order = 1
+    let issues = digest_indices(all)
+    assert issues == [1u64, 3u64, 0u64, 5u64, 2u64, 4u64]
+    let home = web.render_page(web.Head {}) { v => latest_digest(all, issues, mut v) }
+    assert home.html.contains("最新日報") && home.html.contains("第 2027-01-01 期")
+    assert home.html.contains("摘要 2027-01-01") && home.html.count("摘要") == 1
+    assert home.html.contains("href=\"/digest-2027-01-01/\">閱讀本期</a>")
+    assert home.html.count("href=\"/digest-") == 5 && !home.html.contains("2026-12-27")
+    assert home.html.contains("href=\"/digest/\">所有日報</a>")
+    let archive = web.render_page(web.Head {}) { v => digest_archive(all, issues, mut v) }
+    assert archive.html.count("摘要") == 6 && archive.html.contains("第 2026-12-27 期")
+    assert !archive.html.contains("短標題") && !archive.html.contains("第一期即將刊出")
+    assert !home.html.contains("<script") && !archive.html.contains("<script")
+}
+
+test "尚無日報時首頁隱藏最新區塊，列表保留預告，主選單有日報入口" {
+    provide { std.sys.Host } {
+        let all: Vec<Article> = [read_article("digest")?]
+        let issues = digest_indices(all)
+        let home = web.render_page(web.Head {}) { v =>
+            header(all, "index", mut v)
+            latest_digest(all, issues, mut v)
+            directory(all, mut v)
+        }
+        assert home.html.contains("href=\"/digest/\">日報</a>")
+        assert !home.html.contains("最新日報") && !home.html.contains("閱讀本期") && !home.html.contains("第一期即將刊出")
+        let archive = web.render_page(web.Head {}) { v => digest_archive(all, issues, mut v) }
+        assert archive.html.contains("第一期即將刊出")
+    }
+}
+
+test "站內索引保留日報列表與一般文章，排除各期日報" {
+    let all: Vec<Article> = [parse_article("digest", SAMPLE)?, parse_article("digest-2026-12-31", SAMPLE)?,
+        parse_article("digest-2027-01-01", SAMPLE)?, parse_article("digest-guide", SAMPLE)?]
+    let index = web.render_page(web.Head {}) { v => directory(all, mut v) }
+    assert index.html.contains("href=\"/digest/\"") && index.html.contains("href=\"/digest-guide/\"")
+    assert !index.html.contains("digest-2026-12-31") && !index.html.contains("digest-2027-01-01")
+}
