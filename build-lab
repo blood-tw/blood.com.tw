@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/site"
+mkdir -p compiled
+blood build site.lab.bw_call --emit cdylib --target wasm32-unknown-unknown \
+    --opt z --lto full -o compiled/lab.wasm

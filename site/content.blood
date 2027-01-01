@@ -1,0 +1,90 @@
+namespace site
+
+priv struct Article {
+    page: web.docs.Page
+    order: u64 = std.u64.MAX
+    topnav: bool = false
+}
+
+priv struct ContentError { why: str }
+
+priv fn valid_slug(slug: str) -> bool {
+    if slug.is_empty() || slug.starts_with("-") || slug.ends_with("-") || slug == "assets" {
+        return false
+    }
+    for i in 0..slug.len() {
+        let b = slug.byte(i)
+        if !std.text.is_ascii_lower(b) && !std.text.is_ascii_digit(b) && b != '-' { return false }
+    }
+    !web.build.is_dos_device_name(slug)
+}
+
+priv fn parse_article(slug: str, source: str) -> Article fails { ContentError } {
+    if !valid_slug(slug) { fail ContentError { why: "${slug}.md：檔名無法用作網址" } }
+    let text = source.replace("\r\n", "\n")
+    let page = web.docs.parse(slug, text) catch {
+        web.docs.BadPage { why, .. } => fail ContentError { why: "${slug}.md：請檢查 title 與檔頭格式（${why}）" },
+    }
+    if page.description.is_empty() { fail ContentError { why: "${slug}.md：缺少 description" } }
+    let article = Article { page: move page }
+    // 只在檔頭讀取本站的兩個導覽欄位，其餘 Markdown 由 web.docs 解析。
+    let lines = text.lines()
+    for i in 1..lines.len() {
+        let line = lines[i]
+        if line == "---" { break }
+        if (try line.strip_prefix("order:")) is .Ok(value) {
+            article.order = std.num.parse_u64(value.trim()) catch {
+                _ => fail ContentError { why: "${slug}.md：order 必須是非負整數" },
+            }
+        }
+        if (try line.strip_prefix("topnav:")) is .Ok(value) {
+            article.topnav = match value.trim() {
+                "true" => true,
+                "false" => false,
+                _ => fail ContentError { why: "${slug}.md：topnav 必須是 true 或 false" },
+            }
+        }
+    }
+    article
+}
+
+priv fn read_article(slug: str) -> Article needs { std.sys.Fs } fails { std.sys.IoError, ContentError } {
+    let text = std.sys.Fs.read_text("../content/${slug}.md") catch {
+        std.Malformed { at } => fail ContentError { why: "${slug}.md：第 ${at} 位元組不是有效的 UTF-8" },
+        _ => ?,
+    }
+    if slug != "lab" { return parse_article(slug, text)? }
+    // 只允許引用實驗室原始碼，網頁顯示的範例與編譯來源共用一份。
+    let code = std.sys.Fs.read_text("lab.blood") catch {
+        std.Malformed { .. } => fail ContentError { why: "lab.blood 編碼錯誤" },
+        _ => ?,
+    }
+    let full = web.docs.expand(slug, text, { path =>
+        if path == "lab.blood" { .Some(code.clone()) } else { .None }
+    }, { _ => .None }) catch {
+        web.docs.BadPage { line, why, .. } => fail ContentError { why: "lab.md:${line}：${why}" },
+    }
+    parse_article(slug, full)?
+}
+
+priv fn load_articles() -> Vec<Article> needs { std.sys.Fs } fails { std.sys.IoError, ContentError } {
+    let articles: Vec<Article> = []
+    for file in std.sys.Fs.list("../content")? {
+        let .Ok(slug) = try file.name.strip_suffix(".md") else { continue }
+        if !(file.kind is .File) { fail ContentError { why: "${file.name} 必須是一般檔案" } }
+        articles.push(read_article(slug)?)
+    }
+    for required in ["index", "404"] {
+        if !articles.any({ a => a.page.slug == required }) {
+            fail ContentError { why: "缺少 ${required}.md" }
+        }
+    }
+    sort_articles(mut articles)
+    articles
+}
+
+priv fn sort_articles(mut articles: Vec<Article>) {
+    articles.sort_by { a, b =>
+        if a.order == b.order { std.text.cmp(a.page.slug, b.page.slug) } else { a.order.cmp(b.order) }
+    }
+}

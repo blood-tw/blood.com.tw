@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://blood.com.tw/sitemap.xml

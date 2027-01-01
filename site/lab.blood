@@ -1,0 +1,59 @@
+namespace site.lab
+
+// docs:start inspect
+priv fn measure(text: str) -> (u64, u64) {
+    (text.len(), std.text.char_count(text))
+}
+
+priv fn hex_bytes(text: str) -> str {
+    let bytes: [u8] = text
+    let out = ""
+    for i in 0..bytes.len() {
+        if i > 0 { out.push(" ") }
+        out.push(std.enc.hex_str_in(bytes[i..(i + 1)], .Upper))
+    }
+    out
+}
+// docs:end inspect
+
+priv fn initial(move _props: ()) -> str { "Blood 臺灣" }
+
+priv fn edit(mut text: str, move value: str, mut _cmds: web.Cmds<str>) {
+    text = move value
+}
+
+priv fn draw(text: str, mut v: web.View<str>) {
+    v.label { v =>
+        v.text("輸入文字")
+        v.field("sample", "輸入文字", text, autocomplete: "off", attrs: [("maxlength", "80")]) { move value => move value }
+    }
+    let (bytes, scalars) = measure(text)
+    v.el("output") { v => v.text("${bytes} 位元組 · ${scalars} 個 Unicode 碼位") }
+    v.div(class: "bytes") { v =>
+        for c in text.chars() {
+            let glyph = std.text.from_scalar(c)
+            v.span { v =>
+                v.code { v => v.text(hex_bytes(glyph)) }
+                v.el("bdi") { v => v.text(if glyph == " " { "␣" } else { glyph.clone() }) }
+            }
+        }
+    }
+}
+
+pub fn app() -> web.App<str, str> { web.App.from("lab", initial, draw, edit) }
+
+@export("bw_call")
+pub fn bw_call(op: u32, h: u64, arg: u32, input: [u8], mut out: [u8]) -> u64 {
+    web.host.dispatch_bare(app(), op, h, arg, input, mut out)
+}
+
+test "字串實驗室的 UTF-8 與空輸入" {
+    let t = web.TestApp.new(app(), ())?
+    assert t.render_html().contains("12 位元組 · 8 個 Unicode 碼位")
+    assert t.input("sample", "臺🌱")
+    let html = t.render_html()
+    assert html.contains("7 位元組 · 2 個 Unicode 碼位")
+    assert html.contains("E8 87 BA") && html.contains("F0 9F 8C B1")
+    assert t.input("sample", "")
+    assert t.render_html().contains("0 位元組 · 0 個 Unicode 碼位")
+}

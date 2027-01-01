@@ -1,0 +1,62 @@
+namespace site
+
+test "純中文標題保留漢字" {
+    let ids: Vec<str> = []
+    assert anchor("安裝方式", mut ids) == "安裝方式"
+}
+
+test "中英混合標題與標點" {
+    let ids: Vec<str> = []
+    assert anchor("在 Linux 安裝 Blood", mut ids) == "在-linux-安裝-blood"
+    assert anchor("第一個 Blood 專案", mut ids) == "第一個-blood-專案"
+    assert anchor(" Blood：  安裝與設定！", mut ids) == "blood-安裝與設定"
+    assert anchor("！！！", mut ids) == "section"
+}
+
+test "重複標題與原有編號不會共用錨點" {
+    let ids: Vec<str> = []
+    assert anchor("開始使用", mut ids) == "開始使用"
+    assert anchor("開始使用", mut ids) == "開始使用-2"
+    assert anchor("開始使用", mut ids) == "開始使用-3"
+    assert anchor("開始使用 4", mut ids) == "開始使用-4"
+    assert anchor("開始使用", mut ids) == "開始使用-5"
+}
+
+priv const SAMPLE: str = "---\ntitle: 新文章\ndescription: 摘要\n---\n\n## 測試\n"
+
+test "新文章預設只在索引，檔頭可指定導覽" {
+    let a = parse_article("new-page", SAMPLE)?
+    assert listed(a.page) && !a.topnav && a.page.nav == "新文章"
+    assert a.page.path() == "/new-page/"
+    let b = parse_article("guide", SAMPLE.replace("title:", "nav: 指南\ntopnav: true\norder: 2\ntitle:"))?
+    assert b.topnav && b.order == 2 && b.page.nav == "指南"
+    assert !listed(parse_article("404", SAMPLE)?.page)
+}
+
+test "錯誤檔名與檔頭使建置失敗" {
+    for slug in ["../outside", "a b", "assets", "", "MyPage"] { assert !valid_slug(slug) }
+    for text in ["沒有檔頭", SAMPLE.replace("description:", "other:"), SAMPLE.replace("title:", "order: x\ntitle:"), SAMPLE.replace("title:", "topnav: yes\ntitle:")] {
+        assert (try parse_article("bad", text)) is .Err(_)
+    }
+}
+
+test "導覽依序號再依檔名排序，首頁仍可到達未列入導覽的文章" {
+    let top = SAMPLE.replace("title:", "order: 10\ntopnav: true\ntitle:")
+    let all: Vec<Article> = [parse_article("a", SAMPLE)?, parse_article("c", top)?, parse_article("b", top)?]
+    sort_articles(mut all)
+    assert all[0].page.slug == "b" && all[1].page.slug == "c" && all[2].page.slug == "a"
+    let nav = web.render_page(web.Head {}) { v => header(all, "b", mut v) }
+    assert nav.html.contains("href=\"/b/\"") && !nav.html.contains("href=\"/a/\"")
+    let index = web.render_page(web.Head {}) { v => directory(all, mut v) }
+    assert index.html.contains("href=\"/a/\"")
+}
+
+test "靜態內文不送出腳本，標題與錨點連結對應" {
+    let a = parse_article("guide", "${SAMPLE}\n## 測試\n\n```sh\nblood run\n```\n")?
+    let page = web.render_page(web.Head { lang: "zh-Hant-TW" }) { v =>
+        let ids: Vec<str> = []
+        blocks(a.page.blocks, mut ids, mut v)
+    }
+    assert !page.has_tap && page.island_count == 0 && !page.html.contains("<script")
+    assert page.html.contains("id=\"測試-2\"") && page.html.contains("href=\"#測試-2\"")
+}

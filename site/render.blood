@@ -1,0 +1,69 @@
+namespace site
+
+// web.docs 的預設錨點只保留 ASCII；本站保留 Unicode 字母和數字。
+priv fn anchor(title: str, mut used: Vec<str>) -> str {
+    let base = ""
+    let gap = false
+    for c in title.chars() {
+        if std.text.is_alphanumeric(c) {
+            if gap && !base.is_empty() { base.push("-") }
+            gap = false
+            std.text.push_char(mut base, std.text.lower_char(c))
+        } else {
+            gap = true
+        }
+    }
+    if base.is_empty() { base = "section" }
+    let id = base.clone()
+    let n: u64 = 2
+    while used.contains(id) {
+        id = "${base}-${n}"
+        n += 1
+    }
+    used.push(id.clone())
+    id
+}
+
+// 只在建置時上色，不加入預設的互動式複製按鈕。
+priv fn listing(code: web.docs.Listing, mut v: web.View<()>) {
+    let lines = web.docs.highlight(code.lang, code.text)
+    v.pre(tab: .Yes) { v =>
+        v.code { v =>
+            for line in lines {
+                for bit in line {
+                    if bit.ink is .Plain { v.text(bit.text) }
+                    else { v.cls_text("span", bit.ink.class(), bit.text) }
+                }
+                v.text("\n")
+            }
+        }
+    }
+}
+
+priv fn figure_alt(site: web.docs.Site, figure: web.docs.Figure, mut v: web.View<()>) {
+    v.text(figure.alt)
+}
+
+priv fn blocks(items: [web.docs.Block], mut used: Vec<str>, mut v: web.View<()>) {
+    for i in 0..items.len() {
+        match items[i] {
+            .Heading { level, text, .. } => {
+                let id = anchor(web.docs.plain(text), mut used)
+                let tag = if level < 2 { "h2" } else { "h${level}" }
+                v.el(tag, id: id) { v =>
+                    v.link("#${id}", class: "anchor") { v => web.docs.draw_inlines(text, mut v) }
+                }
+            },
+            .Code(listings) => { for code in listings { listing(code, mut v) } },
+            .Callout { body, .. } => v.el("blockquote") { v => blocks(body, mut used, mut v) },
+            .List { start, items: children } => {
+                let tag = if start is .Some(_) { "ol" } else { "ul" }
+                v.el(tag) { v =>
+                    if start is .Some(n) { v.attr("start", "${n}") }
+                    for child in children { v.li { v => blocks(child, mut used, mut v) } }
+                }
+            },
+            _ => web.docs.draw_blocks(web.docs.Site { name: BRAND, figure: figure_alt }, items[i..(i + 1)], mut v),
+        }
+    }
+}

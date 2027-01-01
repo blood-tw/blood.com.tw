@@ -1,0 +1,68 @@
+namespace site
+
+priv const BRAND: str = "Blood 臺灣社群"
+
+priv fn listed(page: web.docs.Page) -> bool { page.slug != "index" && page.slug != "404" }
+
+priv fn header(articles: [Article], current: str, mut v: web.View<()>) {
+    v.link("#main", class: "skip") { v => v.text("跳到主要內容") }
+    v.header { v =>
+        v.link("/", class: "brand") { v => v.text(BRAND) }
+        v.nav(label: "主選單") { v =>
+            for a in articles {
+                if a.topnav && listed(a.page) {
+                    v.link(a.page.path()) { v =>
+                        if current == a.page.slug { v.attr("aria-current", "page") }
+                        v.text(a.page.nav)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn directory(articles: [Article], mut v: web.View<()>) {
+    v.nav(class: "directory", label: "站內索引") { v =>
+        for a in articles {
+            if listed(a.page) {
+                v.link(a.page.path()) { v =>
+                    v.strong { v => v.text(a.page.nav) }
+                    v.span { v => v.text(a.page.description) }
+                }
+            }
+        }
+    }
+}
+
+priv fn add_article(mut out: web.build.Site, articles: [Article], page: web.docs.Page, css: str) {
+    let missing = page.slug == "404"
+    let route = if missing { "/404.html" } else { page.path() }
+    let canonical = out.canonical(if missing { "/404" } else { route.clone() })
+    let title = "${page.title}｜${BRAND}"
+    let head = web.Head {
+        lang: "zh-Hant-TW", title, description: page.description, canonical,
+        color_scheme: "light dark", styles: [css.clone()], noindex: missing,
+    }
+    out.add_page(route, head) { v =>
+        header(articles, page.slug, mut v)
+        let home = page.slug == "index"
+        let class = if home { "home" } else { "article" }
+        v.main(id: "main", class: class) { v =>
+            v.h1 { v => v.text(page.title) }
+            if page.slug == "lab" {
+                v.mount(site.lab.app(), class: "lab")
+                v.el("noscript") { v => v.text("開啟 JavaScript 與 WebAssembly 後即可編輯範例。") }
+            }
+            let used: Vec<str> = ["main"]
+            blocks(page.blocks, mut used, mut v)
+            if home { directory(articles, mut v) }
+        }
+        v.footer { v =>
+            v.p { v =>
+                v.text("本社群由臺灣開發者獨立經營，與 Anomaly 沒有隸屬關係。Blood 語言的官方資訊以 ")
+                v.link("https://blood-lang.org") { v => v.text("blood-lang.org") }
+                v.text(" 為準。")
+            }
+        }
+    }
+}
