@@ -8,6 +8,21 @@ priv struct Article {
 
 priv struct ContentError { why: str }
 
+priv fn is_digest(slug: str) -> bool {
+    let .Ok(date) = try slug.strip_prefix("digest-") else { return false }
+    (try std.time.parse_date(date)) is .Ok(_)
+}
+
+// 合法日期固定為 YYYY-MM-DD，依檔名反向排列即可，不受導覽 order 影響。
+priv fn digest_indices(articles: [Article]) -> Vec<u64> {
+    let indices: Vec<u64> = []
+    for i in 0..articles.len() {
+        if is_digest(articles[i].page.slug) { indices.push(i) }
+    }
+    indices.sort_by { a, b => std.text.cmp(articles[b].page.slug, articles[a].page.slug) }
+    indices
+}
+
 priv fn valid_slug(slug: str) -> bool {
     if slug.is_empty() || slug.starts_with("-") || slug.ends_with("-") || slug == "assets" {
         return false
@@ -74,7 +89,7 @@ priv fn load_articles() -> Vec<Article> needs { std.sys.Fs } fails { std.sys.IoE
         if !(file.kind is .File) { fail ContentError { why: "${file.name} 必須是一般檔案" } }
         articles.push(read_article(slug)?)
     }
-    for required in ["index", "404"] {
+    for required in ["index", "404", "digest"] {
         if !articles.any({ a => a.page.slug == required }) {
             fail ContentError { why: "缺少 ${required}.md" }
         }
