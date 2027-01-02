@@ -44,8 +44,32 @@ priv fn figure_alt(site: web.docs.Site, figure: web.docs.Figure, mut v: web.View
     v.text(figure.alt)
 }
 
-priv fn blocks(items: [web.docs.Block], mut used: Vec<str>, mut v: web.View<()>) {
+// 只辨識日報最外層的 Markdown 段落，清單、引文與一般文章沿用原樣。
+priv fn issue_class(text: Vec<web.docs.Inline>) -> str {
+    if text.len() == 1 && text[0] is .Link { href, body } {
+        if href.starts_with("https://github.com/") && href.contains("/tree/") && web.docs.plain(body) == "看專案" {
+            return "project-link"
+        }
+    }
+    let line = web.docs.plain(text)
+    if line.starts_with("⚠ ") { return "caveat" }
+    let fields = line.split(" · ")
+    if fields.len() == 4 && fields[1].starts_with("★ ") {
+        let name = fields[0].split("/")
+        if name.len() == 2 && repo_name(name[0]) && repo_name(name[1]) { return "project-meta" }
+    }
+    ""
+}
+
+priv fn blocks(items: [web.docs.Block], mut used: Vec<str>, mut v: web.View<()>, issue: bool = false) {
     for i in 0..items.len() {
+        if issue && items[i] is .Para(text) {
+            let class = issue_class(text)
+            if !class.is_empty() {
+                v.p(class: class) { v => web.docs.draw_inlines(text, mut v) }
+                continue
+            }
+        }
         match items[i] {
             .Heading { level, text, .. } => {
                 let id = anchor(web.docs.plain(text), mut used)
