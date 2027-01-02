@@ -10,7 +10,6 @@ priv fn build() -> str needs { std.sys.Fs } fails { ContentError, std.sys.IoErro
     out.public_dir = "public"
     out.manifest_path = "${root}/target/build-manifest.json"
     let css = out.add_asset("styles.css", "styles.css")?
-    let _ = out.add_island("lab", "compiled/lab.wasm")?
     let issues = digest_indices(articles)
     for a in articles { add_article(mut out, articles, issues, a.page, css) }
     out.build()?.format_table()

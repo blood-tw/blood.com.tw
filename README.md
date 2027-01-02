@@ -8,7 +8,7 @@ Blood 在 2026 年 12 月 22 日公開。十天後，2027 年 1 月 1 日，Bloo
 
 ## 這個站本身就是 Blood 寫的
 
-`site/` 的 Blood 程式用 `web.docs` 解析 Markdown 和上色，用 `web.build.Site` 產生靜態網站。首頁、開始使用、術語對照表、參與、關於及 404 都是 Tier 0，瀏覽器下載的 JS 和 WASM 各為 0 B。只有 `/lab/` 字串實驗室會載入 blood-web 的 JS 和 Blood 編譯的 WebAssembly。
+`site/` 的 Blood 程式用 `web.docs` 解析 Markdown 和上色，用 `web.build.Site` 產生靜態網站。所有頁面都是 Tier 0，瀏覽器下載的 JS 和 WASM 各為 0 B。日報卡片、公告與字串實驗室的範例都在建置時產生。
 
 | 項目 | 鎖定版本 |
 | --- | --- |
@@ -33,7 +33,7 @@ python3 -m http.server 8000 --bind 127.0.0.1 --directory dist
 ./build
 ```
 
-腳本進入 `site/` 執行 `blood run`，由 `package.blood` 選擇工具鏈。第一次建置需要 Git 和網路下載鎖定的相依套件。一般建置讀取已提交的 `site/compiled/lab.wasm`，不需要 `wasm-ld`、Node.js 或另外安裝 `blood-web` CLI。修改互動程式時才需[重新編譯實驗室](CONTRIBUTING.md#修改字串實驗室)。
+腳本進入 `site/` 執行 `blood run`，由 `package.blood` 選擇工具鏈。第一次需由工具鏈下載鎖定的相依套件。套件備妥後可用 `BLOOD_OFFLINE=1 ./build` 離線建置，無需 `wasm-ld`、Node.js 或另外安裝 `blood-web` CLI。
 
 ## 目錄
 
@@ -44,7 +44,7 @@ python3 -m http.server 8000 --bind 127.0.0.1 --directory dist
 | `site/main.blood`、`site/content.blood` | 建置入口、掃描 Markdown、排序與檢查 |
 | `site/layout.blood`、`site/render.blood` | 全站版面、中文錨點與靜態程式碼區塊 |
 | `site/styles.css`、`site/public/` | 共用樣式、原樣複製的靜態資產 |
-| `site/lab.blood`、`site/compiled/` | 實驗室原始碼與預先編譯的 WASM |
+| `site/lab.blood`、`site/lab_samples.blood` | 字串實驗室計算函式與靜態範例 |
 | `site/site_tests.blood` | 網站測試；互動測試與程式同在 `lab.blood` |
 | `target/` | 本機建置報告，Git 忽略 |
 | `dist/` | 可直接發布的網站，與原始碼一起提交 |

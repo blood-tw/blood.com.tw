@@ -45,7 +45,7 @@ test "導覽依序號再依檔名排序，首頁仍可到達未列入導覽的�
     let all: Vec<Article> = [parse_article("a", SAMPLE)?, parse_article("c", top)?, parse_article("b", top)?]
     sort_articles(mut all)
     assert all[0].page.slug == "b" && all[1].page.slug == "c" && all[2].page.slug == "a"
-    let nav = web.render_page(web.Head {}) { v => header(all, "b", mut v) }
+    let nav = web.render_page(web.Head {}) { v => header(all, digest_indices(all), "b", mut v) }
     assert nav.html.contains("href=\"/b/\"") && !nav.html.contains("href=\"/a/\"")
     let index = web.render_page(web.Head {}) { v => directory(all, mut v) }
     assert index.html.contains("href=\"/a/\"")
@@ -81,9 +81,9 @@ test "日報按日期跨年由新到舊，首頁只列最新一期和前四期�
     let issues = digest_indices(all)
     assert issues == [1u64, 3u64, 0u64, 5u64, 2u64, 4u64]
     let home = web.render_page(web.Head {}) { v => latest_digest(all, issues, mut v) }
-    assert home.html.contains("最新日報") && home.html.contains("第 2027-01-01 期")
+    assert home.html.contains("今日精選") && home.html.contains("<time>2027-01-01</time>")
     assert home.html.contains("摘要 2027-01-01") && home.html.count("摘要") == 1
-    assert home.html.contains("href=\"/digest-2027-01-01/\">閱讀本期</a>")
+    assert home.html.contains("href=\"/digest-2027-01-01/\"") && !home.html.contains("class=\"cards\"")
     assert home.html.count("href=\"/digest-") == 5 && !home.html.contains("2026-12-27")
     assert home.html.contains("href=\"/digest/\">所有日報</a>")
     let archive = web.render_page(web.Head {}) { v => digest_archive(all, issues, mut v) }
@@ -97,15 +97,60 @@ test "尚無日報時首頁隱藏最新區塊，列表保留預告，主選單�
         let all: Vec<Article> = [read_article("digest")?]
         let issues = digest_indices(all)
         let home = web.render_page(web.Head {}) { v =>
-            header(all, "index", mut v)
+            header(all, issues, "index", mut v)
             latest_digest(all, issues, mut v)
             directory(all, mut v)
         }
         assert home.html.contains("href=\"/digest/\">日報</a>")
-        assert !home.html.contains("最新日報") && !home.html.contains("閱讀本期") && !home.html.contains("第一期即將刊出")
+        assert !home.html.contains("今日精選") && !home.html.contains("今日日報") && !home.html.contains("第一期即將刊出")
         let archive = web.render_page(web.Head {}) { v => digest_archive(all, issues, mut v) }
         assert archive.html.contains("第一期即將刊出")
     }
+}
+
+test "picks 只讀檔頭，無欄位、未知欄位與舊刊相容，空值、錯誤分隔及重複欄位報錯" {
+    let slug = "digest-2027-01-01"
+    let old = parse_article(slug, SAMPLE.replace("title:", "other: value\ntitle:"))?
+    assert old.picks.is_empty() && old.page.description == "摘要"
+    assert parse_article(slug, "${SAMPLE}\npicks: test :: 內文\n")?.picks.is_empty()
+    for value in ["", "abc", "abc::說明", "a/x :: 說明", " :: 說明", "abc :: ", "a :: 甲 || b", "a :: 甲 :: 乙", "a :: 甲 | b :: 乙", "a :: 甲\npicks: a :: 乙"] {
+        assert (try parse_article(slug, SAMPLE.replace("title:", "picks: ${value}\ntitle:"))) is .Err(_)
+    }
+}
+
+test "今日精選整區連到最新日報，依序顯示卡片並跳脫文字，公告只列前三名" {
+    let text = SAMPLE.replace("title:", "picks: a :: <範例> || b-2 :: 第二項 || c :: 第三項 || d :: 第四項\ntitle:")
+    let all: Vec<Article> = [parse_article("digest-2026-12-31", SAMPLE)?, parse_article("digest-2027-01-01", text)?]
+    assert all[1].picks.len() == 4 && all[1].picks[1].name == "b-2" && all[1].picks[1].hook == "第二項"
+    let issues = digest_indices(all)
+    let home = web.render_page(web.Head {}) { v => latest_digest(all, issues, mut v) }
+    assert home.html.contains("class=\"showcase\"") && home.html.contains("href=\"/digest-2027-01-01/\"")
+    assert home.html.contains("<strong>a</strong><span>&lt;範例&gt;</span>") && home.html.count("<li>") == 4
+    assert home.html.contains("第四項") && !home.html.contains("摘要") && !home.html.contains("<script")
+    let bar = web.render_page(web.Head {}) { v => header(all, issues, "404", mut v) }
+    assert bar.html.contains("今日日報｜a、b-2、c…</a>") && bar.html.contains("href=\"/digest-2027-01-01/\"")
+    let legacy = parse_article("digest-2026-12-31", "${SAMPLE}\n## user/old\n")?
+    let fallback = web.render_page(web.Head {}) { v => announcement(legacy, mut v) }
+    assert fallback.html.contains("今日日報｜old…")
+}
+
+test "日報段落依中繼格式、警告開頭及獨立快照連結辨識，不影響清單或一般文章" {
+    let issue = parse_article("digest-2027-01-01", "${SAMPLE}\nowner/demo · ★ 1 · MIT · macOS\n\n- ⚠ 清單\n\n⚠ 限制\n\n[看專案](https://github.com/owner/demo/tree/abc)\n\n[看專案](https://example.org/)\n")?
+    for enabled in [true, false] {
+        let html = web.render_page(web.Head {}) { v =>
+            let ids: Vec<str> = []
+            blocks(issue.page.blocks, mut ids, mut v, enabled)
+        }
+        for class in ["project-meta", "caveat", "project-link"] {
+            assert html.html.count("class=\"${class}\"") == (if enabled { 1u64 } else { 0u64 })
+        }
+    }
+}
+
+test "實驗室建置時產生範例，沒有互動元件或腳本" {
+    let lab = web.render_page(web.Head {}) { v => site.lab.samples(mut v) }
+    assert lab.html.contains("12 位元組 · 8 個 Unicode 碼位") && lab.html.contains("F0 9F 8C B1")
+    assert lab.island_count == 0 && !lab.has_tap && !lab.html.contains("<script")
 }
 
 test "站內索引保留日報列表與一般文章，排除各期日報" {

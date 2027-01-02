@@ -1,7 +1,10 @@
 namespace site
 
+priv struct Pick { name: str, hook: str }
+
 priv struct Article {
     page: web.docs.Page
+    picks: Vec<Pick> = []
     order: u64 = std.u64.MAX
     topnav: bool = false
 }
@@ -34,6 +37,29 @@ priv fn valid_slug(slug: str) -> bool {
     !web.build.is_dos_device_name(slug)
 }
 
+priv fn repo_name(name: str) -> bool {
+    if name.is_empty() || name == "." || name == ".." { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '-' && b != '_' && b != '.' { return false }
+    }
+    true
+}
+
+priv fn parse_picks(slug: str, value: str) -> Vec<Pick> fails { ContentError } {
+    let picks: Vec<Pick> = []
+    for item in value.split(" || ") {
+        let parts = item.split(" :: ")
+        if parts.len() != 2 || !repo_name(parts[0]) || parts[1].trim().is_empty()
+            || parts[1].contains("|") || parts[1].contains("::") {
+            fail ContentError { why: "${slug}.md：picks 格式須為「倉庫名稱 :: 一句話介紹」，多項以「 || 」分隔" }
+        }
+        picks.push(Pick { name: parts[0].clone(), hook: parts[1].trim() })
+    }
+    if picks.is_empty() { fail ContentError { why: "${slug}.md：picks 不可空白" } }
+    picks
+}
+
 priv fn parse_article(slug: str, source: str) -> Article fails { ContentError } {
     if !valid_slug(slug) { fail ContentError { why: "${slug}.md：檔名無法用作網址" } }
     let text = source.replace("\r\n", "\n")
@@ -42,11 +68,15 @@ priv fn parse_article(slug: str, source: str) -> Article fails { ContentError } 
     }
     if page.description.is_empty() { fail ContentError { why: "${slug}.md：缺少 description" } }
     let article = Article { page: move page }
-    // 只在檔頭讀取本站的兩個導覽欄位，其餘 Markdown 由 web.docs 解析。
+    // 只在檔頭讀取本站欄位，其餘 Markdown 由 web.docs 解析。
     let lines = text.lines()
     for i in 1..lines.len() {
         let line = lines[i]
         if line == "---" { break }
+        if (try line.strip_prefix("picks:")) is .Ok(value) {
+            if !article.picks.is_empty() { fail ContentError { why: "${slug}.md：picks 重複" } }
+            article.picks = parse_picks(slug, value.trim())?
+        }
         if (try line.strip_prefix("order:")) is .Ok(value) {
             article.order = std.num.parse_u64(value.trim()) catch {
                 _ => fail ContentError { why: "${slug}.md：order 必須是非負整數" },

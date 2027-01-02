@@ -1,0 +1,13 @@
+namespace site.lab
+
+// 與本機互動範例共用計算函式，網站只輸出靜態 HTML。
+pub fn samples(mut v: web.View<()>) {
+    for text in ["Blood 臺灣", "Blood 🌱", "🇹🇼"] {
+        let (bytes, scalars) = measure(text)
+        v.div(class: "lab") { v =>
+            v.strong { v => v.text(text) }
+            v.el("output") { v => v.text("${bytes} 位元組 · ${scalars} 個 Unicode 碼位") }
+            v.code { v => v.text(hex_bytes(text)) }
+        }
+    }
+}
