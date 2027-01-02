@@ -160,8 +160,23 @@ pre code { padding: 0; font-size: 1em; }
 .k, .f, .v { color: var(--red); }
 .s, .t, .n { color: var(--string); }
 .c { color: var(--quiet); }
-.lab { display: grid; gap: .3rem; padding: 1rem 0; border-top: 1px solid var(--rule); }
+.lab { padding: 1.25rem 0; margin-bottom: 1.5rem; border-block: 1px solid var(--rule); }
+.lab label { color: var(--quiet); font-size: .92rem; }
+.lab input {
+  display: block;
+  width: 100%;
+  margin: .35rem 0 1rem;
+  padding: .5rem .75rem;
+  color: var(--ink);
+  background: var(--wash);
+  font: 1.25rem/1.6 system-ui, sans-serif;
+  border: 1px solid var(--rule);
+  border-radius: .3rem;
+}
 .lab output { color: var(--red); font-weight: 600; font-variant-numeric: tabular-nums; }
+.bytes { display: flex; flex-wrap: wrap; gap: .55rem; margin-top: 1rem; }
+.bytes span { display: grid; text-align: center; }
+.bytes code { padding: .25em .5em; }
 table { border-collapse: collapse; width: 100%; margin: 2rem 0; font-size: .96rem; }
 th, td { padding: .65rem .45rem; border-bottom: 1px solid var(--rule); text-align: left; }
 th { color: var(--quiet); border-color: var(--quiet); }

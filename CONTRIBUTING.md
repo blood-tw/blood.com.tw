@@ -20,7 +20,7 @@ description: 整理安裝 Blood 時常遇到的問題。
 先讀[開始使用](/getting-started/)，確認作業系統與編譯器版本。
 ```
 
-檔名用小寫英文字母、數字與中間的連字號。僅掃描 `content/` 第一層。`index.md` 產生首頁，`404.md` 產生 `404.html`，`lab.md` 顯示字串範例，`assets` 保留給靜態檔案。網址從 `/` 開始，一般頁面以 `/` 結尾。
+檔名用小寫英文字母、數字與中間的連字號。僅掃描 `content/` 第一層。`index.md` 產生首頁，`404.md` 產生 `404.html`，`lab.md` 掛載實驗室，`assets` 保留給靜態檔案。網址從 `/` 開始，一般頁面以 `/` 結尾。
 
 ### 檔頭與導覽
 
@@ -57,7 +57,14 @@ description: 整理安裝 Blood 時常遇到的問題。
 
 ## 修改字串實驗室
 
-`site/lab_samples.blood` 在建置時呼叫 `lab.blood` 的計算函式。請保留 `docs:start inspect` 與 `docs:end inspect` 標記，讓文章能引用同一份原始碼。`./build-lab` 另供本機編譯互動範例，網站不載入該 WASM。
+只改文章或樣式可跳過這節。變更 `site/lab.blood`、Blood 或 blood-web 時，需要支援 wasm32 的 Clang 和 `wasm-ld`。在根目錄執行：
+
+```sh
+./build-lab
+./build
+```
+
+第一步編譯 `site.lab.bw_call` 到 `site/compiled/lab.wasm`。第二步使用這份檔案組裝網站，並把 `lab.blood` 的 `docs:start inspect` 與 `docs:end inspect` 之間的原始碼放進文章。請保留標記，在瀏覽器輸入「臺🌱」，確認顯示 7 位元組、2 個碼位。提交原始碼、`site/compiled/lab.wasm` 與 `dist/`。
 
 ## 測試與重建
 
@@ -73,7 +80,7 @@ cd ..
 git status --short
 ```
 
-所有頁面的建置報告應為 `tier=0`，JS 和 WASM 都是 0 B。確認新資產與過期資產的刪除都已提交。建置會替換整個 `dist/`，請勿在裡面手動修檔。提交後可移除 `dist/` 和 `target/` 再執行 `./build`，`git status --short` 應無輸出。
+純內容頁的建置報告應為 `tier=0`，JS 和 WASM 都是 0 B。`/lab/` 是 Tier 2。確認新資產與過期資產的刪除都已提交。建置會替換整個 `dist/`，請勿在裡面手動修檔。提交後可移除 `dist/` 和 `target/` 再執行 `./build`，`git status --short` 應無輸出。
 
 ## 升級 Blood 與 blood-web
 

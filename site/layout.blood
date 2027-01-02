@@ -126,7 +126,10 @@ priv fn add_article(mut out: web.build.Site, articles: [Article], issues: [u64],
         let class = if home { "home" } else if issue { "article issue" } else { "article" }
         v.main(id: "main", class: class) { v =>
             v.h1 { v => v.text(page.title) }
-            if page.slug == "lab" { site.lab.samples(mut v) }
+            if page.slug == "lab" {
+                v.mount(site.lab.app(), class: "lab")
+                v.el("noscript") { v => v.text("開啟 JavaScript 與 WebAssembly 後即可編輯範例。") }
+            }
             let used: Vec<str> = ["main"]
             if home {
                 let intro: u64 = 0

@@ -147,10 +147,27 @@ test "日報段落依中繼格式、警告開頭及獨立快照連結辨識，�
     }
 }
 
-test "實驗室建置時產生範例，沒有互動元件或腳本" {
-    let lab = web.render_page(web.Head {}) { v => site.lab.samples(mut v) }
-    assert lab.html.contains("12 位元組 · 8 個 Unicode 碼位") && lab.html.contains("F0 9F 8C B1")
-    assert lab.island_count == 0 && !lab.has_tap && !lab.html.contains("<script")
+test "實驗室保留公告、輸入框與 Tier 2，首頁和日報仍為 Tier 0" {
+    let out = web.build.Site.new("dist")
+    let wasm = provide { std.sys.Host } { out.add_island("lab", "compiled/lab.wasm")? }
+    provide { std.sys.MemFs } {
+        let all: Vec<Article> = [parse_article("lab", SAMPLE)?, parse_article("index", SAMPLE)?,
+            parse_article("digest", SAMPLE)?, parse_article("digest-2027-01-01", SAMPLE.replace("title:", "picks: demo :: 介紹\ntitle:"))?]
+        let issues = digest_indices(all)
+        for a in all { add_article(mut out, all, issues, a.page, "/styles.css") }
+        let report = out.build()?
+        for page in report.pages {
+            if page.route == "/lab/" {
+                assert page.tier is .Island && page.island_count == 1 && page.js_bytes > 0 && page.wasm.raw > 0
+            } else {
+                assert page.tier is .Static && page.js_bytes == 0 && page.wasm.raw == 0
+            }
+        }
+        let html = std.sys.Fs.read_text("dist/lab/index.html")?
+        assert html.contains("今日日報｜demo…") && html.contains("href=\"/digest-2027-01-01/\"")
+        assert html.contains("data-bw-island=\"lab\"") && html.contains("data-bw-src=\"${wasm}\"")
+        assert html.contains("<input") && html.contains("name=\"sample\"") && html.contains("<script")
+    }
 }
 
 test "站內索引保留日報列表與一般文章，排除各期日報" {
