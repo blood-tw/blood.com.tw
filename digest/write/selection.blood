@@ -165,7 +165,7 @@ priv fn rank(api: Bedrock, prompt: str, rows: Vec<Row>, mut stats: Stats) -> Sel
     let retry = "請重新核對兩組完整名單，各組內每個名稱恰好一次，逐字保留大小寫。每筆寫一句比較理由，只輸出指定 JSON。"
     let before = stats.calls
     let failures = stats.failures
-    let answer = ask<Ranking>(api, prompt, std.json.encode(pool), 4096, retry, mut stats, { r => valid_order(r, pool) }) catch {
+    let answer = ask<Ranking>(api, prompt, std.json.encode(pool), 4096, retry, mut stats, { r, _ => valid_order(r, pool) }) catch {
         WriteError { .. } => .None,
     }
     stats.ranking_calls += stats.calls - before

@@ -22,6 +22,7 @@ case $day in
 esac
 [ "$(date -u -d "$day" +%F)" = "$day" ] || die '日期無效。'
 case ${DIGEST_DRY_RUN:-0} in 0|1) ;; *) die 'DIGEST_DRY_RUN 只接受 0 或 1。' ;; esac
+case ${DIGEST_REPLACE:-0} in 0|1) ;; *) die 'DIGEST_REPLACE 只接受 0 或 1。' ;; esac
 
 cd "$(dirname "$0")/../.."
 code=$(pwd -P)
@@ -41,6 +42,41 @@ tmp=$(mktemp -d "${TMPDIR:-/tmp}/blood-publish.XXXXXXXX")
 trap 'rm -rf "$tmp"' 0
 trap 'exit 1' HUP INT TERM
 
+# 在任何模型請求之前記下遠端版本；重做期間不能放寬這個 lease。
+remote=$(remote_git ls-remote --heads origin "refs/heads/$branch") || die '查詢遠端分支失敗。'
+if [ -n "$remote" ] && [ "${DIGEST_REPLACE:-0}" != 1 ]; then
+    echo "遠端已有 $branch，略過發佈。"
+    exit 0
+fi
+lookup_pr() {
+    GH_TOKEN=$token gh pr list --repo "$repo" --state all --head "$branch" \
+        --json number,state,isCrossRepository,baseRefName,headRefName,headRefOid \
+        --jq 'map(select(.isCrossRepository == false)) | (map(select(.state == "OPEN"))[0] // .[0]) | select(. != null) | [.number,.state,.baseRefName,.headRefName,.headRefOid] | @tsv'
+}
+pr=$(lookup_pr) || die '查詢 PR 失敗。'
+expected=''
+if [ -n "$pr" ]; then
+    read -r number state base_ref head_ref head_oid <<EOF
+$pr
+EOF
+    case $state in
+        CLOSED) echo "$branch 已有 PR #$number（已關閉），略過發佈。"; exit 0 ;;
+        MERGED) echo "$branch 已有 PR #$number（已合併），略過發佈。"; exit 0 ;;
+        OPEN) ;;
+        *) die 'PR 狀態不明。' ;;
+    esac
+    if [ "${DIGEST_REPLACE:-0}" != 1 ]; then
+        echo "$branch 已有 PR #$number，略過發佈。"
+        exit 0
+    fi
+    [ "$base_ref" = main ] && [ "$head_ref" = "$branch" ] || die 'PR 分支不符，拒絕重做。'
+    expected=$(printf '%s\n' "$remote" | cut -f1)
+    [ -n "$expected" ] && [ "$expected" = "$head_oid" ] || die '遠端分支不存在或與 PR 版本不符。'
+elif [ -n "$remote" ]; then
+    echo "遠端已有 $branch，沒有開啟中的 PR，略過發佈。"
+    exit 0
+fi
+
 # 保留成功輸出的請求統計；失敗原因由 digest.sh 寫到標準錯誤。
 ./digest.sh "$day" > "$tmp/summary" || die "產生 $day 日報失敗。"
 cat "$tmp/summary"
@@ -49,20 +85,9 @@ footer='本期由程式從 Blood Watch 資料初選、AI 撰寫介紹，經維�
 if [ "$(tail -n 1 "$draft")" != "$footer" ]; then
     printf '\n%s\n' "$footer" >> "$draft"
 fi
-awk '/^## 官方動態$/ {exit} /^## [^ ]+\/[^ ]+$/ {print "- `" $2 "`"}' "$draft" > "$tmp/picks"
+awk '/^## 官方動態$/ {exit} /^[^ ]+\/[^ ]+ · ★ [0-9]+ · / {print "- `" $1 "`"}' "$draft" > "$tmp/picks"
 if [ ! -s "$tmp/picks" ]; then
     echo '本日停刊'
-    exit 0
-fi
-
-remote=$(remote_git ls-remote --heads origin "refs/heads/$branch") || die '查詢遠端分支失敗。'
-if [ -n "$remote" ]; then
-    echo "遠端已有 $branch，略過發佈。"
-    exit 0
-fi
-pr=$(GH_TOKEN=$token gh pr list --repo "$repo" --state all --head "$branch" --limit 1 --json number --jq '.[].number') || die '查詢 PR 失敗。'
-if [ -n "$pr" ]; then
-    echo "$branch 已有 PR #$pr，略過發佈。"
     exit 0
 fi
 
@@ -125,6 +150,14 @@ fi
 unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
 git -c user.name='blood-tw digest bot' -c user.email='blood-tw-digest@users.noreply.github.com' \
     commit -m "$title"
-# 空的預期值要求遠端分支尚不存在，並行執行也不能覆寫其他人的提交。
-remote_git -c push.followTags=false push --force-with-lease="refs/heads/$branch:" origin "HEAD:refs/heads/$branch"
+case $branch in digest/"$day") ;; *) die '拒絕推送非日報分支。' ;; esac
+if [ -n "$expected" ]; then
+    current=$(lookup_pr) || die '重新查詢 PR 失敗。'
+    [ "$current" = "$pr" ] || die 'PR 狀態或版本已改變，取消重做。'
+fi
+remote_git -c push.followTags=false push --force-with-lease="refs/heads/$branch:$expected" origin "HEAD:refs/heads/$branch"
+if [ -n "$expected" ]; then
+    GH_TOKEN=$token gh pr edit "$number" --repo "$repo" --body-file "$tmp/body"
+    exit 0
+fi
 GH_TOKEN=$token gh pr create --repo "$repo" --base main --head "$branch" --title "$title" --body-file "$tmp/body"

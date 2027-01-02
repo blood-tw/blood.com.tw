@@ -10,6 +10,7 @@ priv fn fake_api() -> Bedrock {
 
 priv fn example() -> Evaluation {
     Evaluation {
+        hook: "可匯出行程的日曆。", highlights: ["預覽行程。", "分欄匯出。"], caveat: "", platforms: ["不明"],
         what: "作者表示這是日曆。README 提到可匯出行程。", why: "範例列出匯出行程的欄位。", limits: "", flags: [],
         evidence: Rating { score: 2, reason: "有匯出範例。" }, candor: Rating { score: 2, reason: "作者說明尚未支援時區。" },
         tryable: Rating { score: 3, reason: "列出建置步驟。" }, hype: Rating { score: 0, reason: "只列功能。" }
@@ -175,7 +176,8 @@ test "用語逐詞檢查文稿、分項理由和 flags，保留例外語境，�
         let stats = Stats {}
         let rows = evaluate(fake_api(), "system", [sample_job()], terms, "2026-12-31", false, mut stats)?
         let picks = choose(rows, by_score(rows), true)
-        assert draft(sample_report(), rows, picks)?.contains(e.what)
+        assert !draft(sample_report(), rows, picks)?.contains(e.what)
+        assert review("2026-12-31", rows, picks).contains(e.what)
         assert review("2026-12-31", rows, picks).contains("用語待修：文件、用戶、運行、代碼")
     }
 }
@@ -184,7 +186,7 @@ test "Bedrock 回顯金鑰時遮蔽 HTTP 錯誤，回傳狀態與內容，不把
     provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test } {
         http.ClientStubCtrl.on_post(PATH, 403u16, "AccessDenied: Bearer ${FAKE}")
         let stats = Stats {}
-        let assert .Err(WriteError { why }) = try ask<Evaluation>(fake_api(), "system", "input", 1200, "retry", mut stats, { e => valid_evaluation(e, sample_job()) })
+        let assert .Err(WriteError { why }) = try ask<Evaluation>(fake_api(), "system", "input", 1200, "retry", mut stats, { e, _ => valid_evaluation(e, sample_job()) })
         assert why.contains("403") && why.contains("AccessDenied") && !why.contains(FAKE)
         assert stats.calls == 2 && stats.failures == 2 && http.ClientStubCtrl.request_count() == 2
         for req in http.ClientStubCtrl.requests() {
@@ -211,7 +213,7 @@ test "重跑命中快取且只送出一次排序請求，包含 flags 但不附�
         let first = Stats {}
         let initial = evaluate(fake_api(), "system", jobs, [], "2026-12-31", false, mut first)?
         assert first.calls == 1 && first.cached == 0 && initial[0].evaluation.is_some()
-        let path = cache_path("${WORK}/evals-2026-12-31", jobs[0].repo)
+        let path = cache_path("${WORK}/evals-v2-2026-12-31", jobs[0].repo)
         assert std.sys.Fs.read_text(path)? == std.json.encode(e)
         let order = Ranking { main: [Place { name: "maker/demo", reason: "本組僅有一個候選。" }], small: [] }
         answer(std.json.encode(order))
@@ -304,11 +306,71 @@ test "C 清單為空，程式產生檔頭、統計、完整版本連結、星數
         let notes = review("2026-12-31", rows, chosen)
         assert article.starts_with("---\ntitle: Blood 專案精選日報｜2026-12-31\n")
         assert article.contains("889 個新倉庫") && article.contains("2027-01-01 22:23:16")
-        assert article.contains("[快照版本](https://github.com/maker/demo/tree/${TEST_SHA}) · 17 星 · 授權：未標示\n")
+        assert article.contains("description: 本期選讀：可匯出行程的日曆。\npicks: demo :: 可匯出行程的日曆。\n")
+        assert article.contains("## 本期速覽\n\n- demo：可匯出行程的日曆。\n\n## demo\n\nmaker/demo · ★ 17 · 未標示 · 不明\n")
+        assert article.contains("- 預覽行程。\n- 分欄匯出。\n\n[看專案](https://github.com/maker/demo/tree/${TEST_SHA})\n")
+        assert !article.contains("⚠") && !article.contains(example().why) && notes.contains(example().why)
         assert article.contains("本日無新的官方倉庫或版本。")
         assert notes.contains("是（A）") && notes.contains("列出建置步驟。") && notes.contains("| 2 | 2 | 3 | 0 | 7 |")
         assert !article.contains(FAKE) && !notes.contains(FAKE) && stats.calls == 1 && stats.failures == 0
         assert http.ClientStubCtrl.request_count() == 1
+    }
+}
+
+test "精簡欄位、平臺和長度邊界；小專案、提醒、單行 picks 與摘要" {
+    let e = example()
+    e.hook = "一二三四五六七八九十一二三四五六七八九十一二三四AB"
+    assert !over_limit(e) && valid_evaluation(e, sample_job())
+    e.hook.push("C")
+    assert over_limit(e)
+    e.hook = "作者表示日曆。"
+    assert !valid_evaluation(e, sample_job())
+    e.hook = "入門 :: 日曆"
+    assert !valid_evaluation(e, sample_job())
+    e.hook = "整理筆記。"
+    e.highlights = ["匯出。"]
+    assert !valid_evaluation(e, sample_job())
+    e.highlights = ["匯出。", "支援數據合併。"]
+    e.caveat = "只支援本機。"
+    e.platforms = ["Linux", "macOS"]
+    assert valid_evaluation(e, sample_job()) && terminology(e, [Term { term: "數據" }]) == ["數據"]
+    assert !valid_platforms(["iOS"]) && !valid_platforms([]) && !valid_platforms(["不明", "Linux"]) && !valid_platforms(["Linux", "Linux"])
+    let rows: Vec<Row> = [rated("a/x", "A", 5), rated("b/y", "B", 0)]
+    rows[1].evaluation = .Some(move e)
+    let article = draft(sample_report(), rows, choose(rows, by_score(rows), true))?
+    assert article.contains("picks: x :: 可匯出行程的日曆。 || y :: 整理筆記。\n")
+    assert article.contains("## y（小專案）\n\nb/y · ★ 0 · 未標示 · Linux、macOS")
+    assert article.contains("⚠ 只支援本機。\n\n[看專案]")
+    let long = "一二三四五六七八九十一二三四五六七八九十"
+    let summary = description([long.clone(), long.clone(), long.clone()])
+    assert std.text.char_count(summary) <= 60 && summary.contains("等 3 個社群作品")
+}
+
+test "忽略 v1 快取，超長只重試一次，重讀 v2 仍按完整句截短並註明" {
+    provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test } {
+        let dir = "${WORK}/evals-2026-12-31"
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.write_text(cache_path(dir, sample_job().repo), "{}")?
+        let e = example()
+        let long = "一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十。"
+        e.hook.push(long)
+        e.highlights[0].push(long)
+        e.caveat = "限本機。${long}"
+        answer(std.json.encode(e))
+        let stats = Stats {}
+        for cached in [false, true] {
+            let rows = evaluate(fake_api(), "system", [sample_job()], [], "2026-12-31", cached, mut stats)?
+            let picks = choose(rows, by_score(rows), true)
+            let article = draft(sample_report(), rows, picks)?
+            assert !article.contains(long) && article.contains("⚠ 限本機。") && article.contains("- 預覽行程。")
+            assert review("2026-12-31", rows, picks).contains("已截句：hook、caveat、highlights 第 1 條")
+        }
+        assert stats.calls == 2 && stats.cached == 1 && stats.failures == 1
+        e.hook = long.clone()
+        answer(std.json.encode(e))
+        let rows = evaluate(fake_api(), "system", [sample_job()], [], "2027-01-01", false, mut stats)?
+        assert rows[0].evaluation.is_none() && stats.calls == 4 && stats.skipped == 1
+        assert review("2027-01-01", rows, choose(rows, by_score(rows), true)).contains("完整句不足")
     }
 }
 

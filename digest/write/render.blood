@@ -45,23 +45,54 @@ priv fn release_link(name: str, tag: str) -> str fails { WriteError } {
     "[${tag}](https://github.com/${name}/releases/tag/${encoded})"
 }
 
+priv fn description(hooks: Vec<str>) -> str {
+    if hooks.is_empty() { return "本期無入選社群作品。" }
+    let topics = ""
+    for hook in hooks {
+        let topic = hook.trim_matches("。")
+        let next = if topics.is_empty() { topic.clone() } else { "${topics}、${topic}" }
+        if std.text.char_count("本期選讀：${next}等 ${hooks.len()} 個社群作品。") > 60 { break }
+        topics = move next
+    }
+    if topics.is_empty() { return "本期選讀：${hooks[0].trim_matches("。")}。" }
+    if hooks.len() == 1 { return "本期選讀：${topics}。" }
+    "本期選讀：${topics}等 ${hooks.len()} 個社群作品。"
+}
+
 priv fn draft(data: Report, rows: Vec<Row>, selection: Selection) -> str fails { std.Malformed, WriteError } {
     let count = data.counts.steps[0]
     let start = taiwan(data.start_utc)?
     let end = taiwan(data.end_utc)?
+    let tomorrow = std.time.format_date(std.time.add_days(std.time.parse_date(data.date)?, 1))
+    let interval = if start == "${data.date} 00:00:00" && end == "${tomorrow} 00:00:00" {
+        "${data.date} 全天"
+    } else { "${start} 至 ${end}（不含）" }
     let captured = taiwan(data.captured_at)?
-    let out = "---\ntitle: Blood 專案精選日報｜${data.date}\n"
-    out.push("description: 本期從 ${count} 個新倉庫中選讀 Blood 社群作品，整理用途、試用條件與限制。\n")
-    out.push("nav: 專案精選日報 ${data.date}\ntopnav: false\n---\n\n")
-    out.push("資料來源：[Blood Watch](https://blood-watch.kit-langton.workers.dev/)（Anomaly）。快照：${captured} 臺灣時間。\n\n")
-    out.push("統計區間：臺灣時間 ${start}（含）至 ${end}（不含），共 ${count} 個新倉庫。星數取自快照。\n")
-    for i in selection.picked {
-        let .Some(e) = rows[i].evaluation else { continue }
-        let r = rows[i].repo
-        out.push("\n## ${r.name}\n\n${intro(e.what)}\n\n${prose(e.why)}\n")
-        if !e.limits.is_empty() { out.push("\n作者列出的限制或適用平臺：${prose(e.limits)}\n") }
-        out.push("\n${version(r)}\n")
+    let picks: Vec<str> = []
+    let hooks: Vec<str> = []
+    let overview = ""
+    let projects = ""
+    for pos in 0..selection.picked.len() {
+        let row = rows[selection.picked[pos]]
+        let .Some(e) = row.evaluation else { continue }
+        let r = row.repo
+        let name = r.name.split("/")[1].clone()
+        picks.push("${name} :: ${e.hook}")
+        hooks.push(e.hook.clone())
+        overview.push("- ${name}：${e.hook}\n")
+        let small = if pos >= selection.main_count { "（小專案）" } else { "" }
+        let license = r.license.clone().unwrap_or("未標示")
+        projects.push("\n## ${name}${small}\n\n${r.name} · ★ ${r.stars} · ${license} · ${std.text.join(e.platforms, "、")}\n\n${e.hook}\n\n")
+        for h in e.highlights { projects.push("- ${h}\n") }
+        if !e.caveat.is_empty() { projects.push("\n⚠ ${e.caveat}\n") }
+        projects.push("\n[看專案](https://github.com/${r.name}/tree/${r.commit_sha})\n")
     }
+    let out = "---\ntitle: Blood 專案精選日報｜${data.date}\n"
+    out.push("description: ${description(hooks)}\n")
+    if !picks.is_empty() { out.push("picks: ${std.text.join(picks, " || ")}\n") }
+    out.push("nav: 專案精選日報 ${data.date}\ntopnav: false\n---\n\n")
+    out.push("[Blood Watch](https://blood-watch.kit-langton.workers.dev/)（Anomaly）｜臺灣時間 ${interval}共 ${count} 個新倉庫。星數取自 ${captured} 快照，介紹依作者資料整理。\n")
+    if !picks.is_empty() { out.push("\n## 本期速覽\n\n${overview}${projects}") }
     out.push("\n## 官方動態\n\n")
     if data.official.repos.is_empty() && data.official.releases.is_empty() {
         out.push("本日無新的官方倉庫或版本。\n")
@@ -123,6 +154,19 @@ priv fn review(date: str, rows: Vec<Row>, selection: Selection) -> str {
         out.push("${status} | ${selection.decisions[i]} | ${terms} |\n")
     }
     out.push(ranking_notes(selection))
+    out.push("\n## 專案評估\n")
+    for row in rows {
+        if row.groups.contains("C") { continue }
+        if row.evaluation.is_none() && row.shortened.is_empty() { continue }
+        out.push("\n### ${row.repo.name}\n\n")
+        if !row.shortened.is_empty() {
+            let action = if row.evaluation.is_some() { "僅保留完整句" } else { "完整句不足，略過此倉庫" }
+            out.push("- 重試後仍超長，已截句：${std.text.join(row.shortened, "、")}（${action}）。\n")
+        }
+        if row.evaluation is .Some(e) {
+            out.push("- what：${intro(e.what)}\n- why：${prose(e.why)}\n- limits：${prose(e.limits)}\n")
+        }
+    }
     out.push("\n## 分項理由與疑慮\n")
     for row in rows {
         if row.groups.contains("C") { continue }

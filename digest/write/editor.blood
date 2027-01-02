@@ -7,6 +7,10 @@ priv struct Rating { score: i64, reason: str }
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
 priv struct Evaluation {
+    hook: str
+    highlights: Vec<str>
+    caveat: str
+    platforms: Vec<str>
     what: str
     why: str
     limits: str
@@ -27,6 +31,7 @@ priv struct Row {
     evaluation: Option<Evaluation>
     official: Option<Summary> = .None
     terms: Vec<str> = []
+    shortened: Vec<str> = []
 }
 
 // 只接受單行文字。拒絕網址、Markdown 連結、HTML 及表格分隔符號。
@@ -66,15 +71,79 @@ priv fn cited(flag: str, job: Job) -> bool {
     }
 }
 
+priv fn valid_platforms(names: Vec<str>) -> bool {
+    let choices: Vec<str> = ["Linux", "macOS", "Windows", "瀏覽器", "跨平臺", "不明"]
+    let seen: Set<str> = std.Set.new()
+    for name in names {
+        if !choices.contains(name) || !seen.insert(name.clone()) { return false }
+        if names.len() > 1 && (name == "不明" || name == "跨平臺") { return false }
+    }
+    !names.is_empty()
+}
+
+priv fn short_text(text: str) -> bool {
+    plain(text) && text == text.trim() && !text.contains("::") && prose(text) == text
+}
+
 priv fn valid_evaluation(e: Evaluation, job: Job) -> bool {
-    plain(e.what) && plain(e.why) && (e.limits.is_empty() || plain(e.limits))
+    short_text(e.hook) && !e.hook.starts_with("作者表示") && valid_platforms(e.platforms)
+        && e.highlights.len() >= 2 && e.highlights.len() <= 3 && e.highlights.all({ h => short_text(h) })
+        && (e.caveat.is_empty() || short_text(e.caveat))
+        && plain(e.what) && plain(e.why) && (e.limits.is_empty() || plain(e.limits))
         && valid_rating(e.evidence) && valid_rating(e.candor) && valid_rating(e.tryable) && valid_rating(e.hype)
         && e.flags.all({ f => cited(f, job) })
 }
 
+// hook 的 ASCII 算半格；其餘欄位按 Unicode 字元計，絕不切開 UTF-8。
+priv fn width(text: str) -> u64 {
+    let units: u64 = 0
+    for c in text.chars() { units += if c < 128 { 1 } else { 2 } }
+    units
+}
+
+priv fn over_limit(e: Evaluation) -> bool {
+    width(e.hook) > 50 || std.text.char_count(e.caveat) > 40
+        || e.highlights.any({ h => std.text.char_count(h) > 30 })
+}
+
+priv fn complete(text: str) -> str {
+    let first = ""
+    for c in text.chars() {
+        std.text.push_char(mut first, c)
+        if first.ends_with("。") || first.ends_with("！") || first.ends_with("？") || first.ends_with("!") || first.ends_with("?") {
+            return first
+        }
+    }
+    ""
+}
+
+// 快取保留重試原文。每次組稿都重新截句，讓審稿註記可重現。
+priv fn compact(move e: Evaluation, mut shortened: Vec<str>) -> Option<Evaluation> {
+    if width(e.hook) > 50 {
+        shortened.push("hook")
+        e.hook = complete(e.hook)
+    }
+    if std.text.char_count(e.caveat) > 40 {
+        shortened.push("caveat")
+        e.caveat = complete(e.caveat)
+        if std.text.char_count(e.caveat) > 40 { e.caveat = "" }
+    }
+    let kept: Vec<str> = []
+    for i in 0..e.highlights.len() {
+        let h = e.highlights[i]
+        if std.text.char_count(h) <= 30 { kept.push(h.clone()); continue }
+        shortened.push("highlights 第 ${i + 1} 條")
+        let sentence = complete(h)
+        if !sentence.is_empty() && std.text.char_count(sentence) <= 30 { kept.push(move sentence) }
+    }
+    e.highlights = move kept
+    if e.hook.is_empty() || e.highlights.len() < 2 || over_limit(e) { return .None }
+    .Some(move e)
+}
+
 priv fn terminology(e: Evaluation, rules: Vec<Term>) -> Vec<str> {
     let text = "${e.what}\n${e.why}\n${e.limits}\n${e.evidence.reason}\n${e.candor.reason}\n${e.tryable.reason}\n${e.hype.reason}\n${std.text.join(e.flags, "\n")}"
-    check_terms(text, rules)
+    check_terms("${text}\n${e.hook}\n${std.text.join(e.highlights, "\n")}\n${e.caveat}", rules)
 }
 
 priv fn check_terms(text: str, rules: Vec<Term>) -> Vec<str> {
@@ -109,7 +178,10 @@ priv fn cached_or_evaluate(api: Bedrock, prompt: str, job: Job, dir: str, only_c
     }
     if only_cached { fail WriteError { why: "缺少評估快取，已禁止重新評估：${path}" } }
     let retry = "請重新核對四個 score 與 reason。每一項 flags 須以 README「逐字短引」或根目錄「完整名稱」開頭，再寫疑慮；不得捏造引文。只輸出指定 JSON，禁止網址、含副檔名或網域的文字和程式碼圍欄。"
-    let result = ask<Evaluation>(api, prompt, delimit(job), 1200, retry, mut stats, { e => valid_evaluation(e, job) })?
+    let limits = "hook 最多 25 個全形字，highlights 兩至三條各最多 30 字，caveat 最多 40 字。先寫完整短句。"
+    let result = ask<Evaluation>(api, prompt, delimit(job), 1600, "${retry}${limits}", mut stats, { e, last =>
+        valid_evaluation(e, job) && (last || !over_limit(e))
+    })?
     if result is .Some(e) { std.sys.write_text(path, std.json.encode(e))? }
     result
 }
@@ -117,7 +189,7 @@ priv fn cached_or_evaluate(api: Bedrock, prompt: str, job: Job, dir: str, only_c
 priv fn evaluate(api: Bedrock, prompt: str, jobs: Vec<Job>, terms: Vec<Term>, date: str, only_cached: bool, mut stats: Stats, official_only: bool = false) -> Vec<Row>
     needs { std.sys.Fs, http.Client, std.sys.Clock } fails { WriteError, std.sys.IoError, std.Malformed } {
     let rows: Vec<Row> = []
-    let dir = "${WORK}/evals-${date}"
+    let dir = "${WORK}/evals-v2-${date}"
     std.sys.Fs.make_dir_all(dir)?
     for job in jobs {
         if job.groups.contains("C") { continue }
@@ -127,9 +199,15 @@ priv fn evaluate(api: Bedrock, prompt: str, jobs: Vec<Job>, terms: Vec<Term>, da
         }
         let hits: Vec<str> = match result {
             .Some(e) => terminology(e, terms),
-            .None => { stats.skipped += 1; [] },
+            .None => [],
         }
-        rows.push(Row { repo: job.repo.clone(), groups: job.groups.clone(), evaluation: move result, terms: move hits })
+        let shortened: Vec<str> = []
+        let evaluation: Option<Evaluation> = match move result {
+            .Some(e) => compact(move e, mut shortened),
+            .None => .None,
+        }
+        if evaluation.is_none() { stats.skipped += 1 }
+        rows.push(Row { repo: job.repo.clone(), groups: job.groups.clone(), evaluation: move evaluation, terms: move hits, shortened: move shortened })
     }
     rows
 }

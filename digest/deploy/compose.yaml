@@ -10,6 +10,7 @@ services:
     environment:
       DIGEST_CODE_REF: ${DIGEST_CODE_REF:-daily-digest}
       DIGEST_DRY_RUN: ${DIGEST_DRY_RUN:-0}
+      DIGEST_REPLACE: ${DIGEST_REPLACE:-0}
     volumes:
       - work:/work
       - "${DIGEST_SECRET_FILE:-/etc/blood-digest/env}:/home/digest/.config/blood-digest/env:ro,Z"

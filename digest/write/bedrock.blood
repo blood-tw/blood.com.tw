@@ -103,7 +103,7 @@ priv fn decode_answer<T: std.Json>(res: http.ClientResponse, token: str) -> Opti
 
 // HTTP 與內容驗證共用同一個重試額度。只有內容兩次不合格才回傳空值。
 priv fn ask<T: std.Json>(api: Bedrock, system: str, input: str, max_tokens: u64, retry: str,
-    mut stats: Stats, valid: T -> bool) -> Option<T>
+    mut stats: Stats, valid: (T, bool) -> bool) -> Option<T>
     needs { http.Client, std.sys.Clock } fails { WriteError } {
     let instructions = system.clone()
     for attempt in 0..2 {
@@ -116,7 +116,7 @@ priv fn ask<T: std.Json>(api: Bedrock, system: str, input: str, max_tokens: u64,
             },
             .Ok(res) => {
                 if decode_answer<T>(res, api.token) is .Some(answer) {
-                    if valid(answer) { return .Some(move answer) }
+                    if valid(answer, attempt == 1) { return .Some(move answer) }
                 }
                 stats.failures += 1
             },

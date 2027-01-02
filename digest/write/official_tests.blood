@@ -85,7 +85,7 @@ test "只更新官方動態時沿用 A、B 快取、略過紀錄與排名；版�
         jobs[1].repo.name = "other/demo"
         jobs[1].groups = ["B"]
         let date = "2027-01-01"
-        let dir = "${WORK}/evals-${date}"
+        let dir = "${WORK}/evals-v2-${date}"
         std.sys.Fs.make_dir_all(dir)?
         std.sys.write_text(cache_path(dir, jobs[0].repo), std.json.encode(example()))?
         let stats = Stats {}

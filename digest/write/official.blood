@@ -28,7 +28,7 @@ priv fn summarize(api: Bedrock, prompt: str, job: Job, dir: str, only_cached: bo
     }
     if only_cached { fail WriteError { why: "缺少官方摘要快取，已禁止重新評估：${path}" } }
     let retry = "只輸出含 what 的 JSON，寫一至兩句用途說明，以中文句號結尾，不要評分或附上連結。"
-    let result = ask<Summary>(api, prompt, delimit(job), 512, retry, mut stats, { s => valid_summary(s) }) catch {
+    let result = ask<Summary>(api, prompt, delimit(job), 512, retry, mut stats, { s, _ => valid_summary(s) }) catch {
         WriteError { .. } => .None,
     }
     if result is .Some(s) { std.sys.write_text(path, std.json.encode(s))? }

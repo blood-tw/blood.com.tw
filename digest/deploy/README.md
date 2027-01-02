@@ -47,7 +47,9 @@ DIGEST_DRY_RUN=1 docker compose run --rm digest 2027-01-01
 
 容器會在具名資料卷的 `/work/code` 複製或更新倉庫，預設使用 `daily-digest`，可透過 `DIGEST_CODE_REF` 指定其他受信任的分支。啟動時先按鎖檔下載 Blood 套件，供 `./digest.sh` 離線載入。工作目錄、`target/` 和套件快取都會保留；請勿任意刪除資料卷。每次執行都會更新程式分支，調整 Dockerfile 或啟動腳本時才需要更新伺服器上的部署檔案並重建映像檔。
 
-試跑也會實際取得資料、呼叫模型、查詢 GitHub 和建置網站，最後印出將提交的檔案及 PR 內文，不會 commit、push 或開 PR。日報產生後，`publish.sh` 會在草稿結尾加上審閱與討論區說明。沒有入選專案就停刊，已有同日分支或 PR（包含已關閉的）也會正常結束。其餘情況會另開暫存目錄，從 `origin/main` 建置，檢查只有當日文章和 `dist/` 有變更。暫存目錄在結束時清除。
+`publish.sh` 先查詢同日分支與 PR，已有任一項就結束，省下模型請求。通過檢查後，試跑也會實際取得資料、呼叫模型和建置網站，最後印出將提交的檔案及 PR 內文，不會 commit、push 或變更 PR。草稿結尾會加上審閱與討論區說明。沒有入選專案就停刊。網站從 `origin/main` 在暫存目錄建置，檢查只有當日文章和 `dist/` 有變更。暫存目錄在結束時清除。
+
+重做開啟中的日報可用 `DIGEST_REPLACE=1 docker compose run --rm digest 2027-01-01`。程式照常使用相符的快取，重新選稿、建置，以 `--force-with-lease` 取代同一 `digest/日期` 分支並更新原 PR 內文。重做會覆蓋該分支先前的人工修改；若產稿期間 PR 狀態或分支版本變動則停止。只有分支、已關閉或已合併時略過。完全沒有分支與 PR 時照常建立。
 
 確認試跑結果後，正式執行用 `docker compose run --rm digest`。若只要測發佈邏輯，可以在程式碼倉庫執行 `sh digest/deploy/test-publish.sh`，只用本機假遠端、假 `gh`、假日報與假建置，不需要權杖。
 

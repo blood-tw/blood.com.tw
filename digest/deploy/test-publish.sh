@@ -8,7 +8,7 @@ trap 'rm -rf "$fixture"' 0
 trap 'exit 1' HUP INT TERM
 export fixture HOME=$fixture/home GIT_CONFIG_NOSYSTEM=1 GIT_ALLOW_PROTOCOL=file
 export GH_TOKEN=fake-token-for-local-test PATH=$fixture/bin:$PATH
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE DIGEST_DRY_RUN DIGEST_CODE_REF
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE DIGEST_DRY_RUN DIGEST_CODE_REF DIGEST_REPLACE
 mkdir -p "$HOME" "$fixture/bin"
 cd "$fixture"
 git init -q -b main code
@@ -47,10 +47,15 @@ cat > digest.sh <<'EOF'
 #!/bin/sh
 set -eu
 [ -z "${GH_TOKEN:-}" ] && [ "$1" = "$day" ] || exit 2
+touch "$fixture/generated"
 [ "${scenario:-}" != failed ] || exit 3
 mkdir -p target/digest-work
 {
-    if [ "${scenario:-}" != empty ]; then echo '## example/pick'; fi
+    if [ "${scenario:-}" != empty ]; then
+        echo '## pick（小專案）'
+        echo 'example/pick · ★ 1 · MIT · Linux'
+        echo "內容：${scenario:-初稿}"
+    fi
     echo '## 官方動態'
     echo '- anomalyco/demo：官方消息'
 } > "target/digest-work/draft-$1.md"
@@ -63,9 +68,15 @@ cat > "target/digest-work/review-$1.md" <<'REVIEW'
 1. `example/pick`：可直接試用。
 ### B 清單（0 個合格）
 無合格倉庫。
+## 專案評估
+### example/pick
+- what：日曆。
+- why：可匯出。
+- limits：限本機。
 ## 分項理由與疑慮
 不要放入 PR 的內容
 REVIEW
+if [ "${scenario:-}" = replace ]; then sed -i 's/日曆。/新版日曆。/' "target/digest-work/review-$1.md"; fi
 for stage in 快照 篩選 GitHub 'Bedrock 評估' 'Bedrock 排序' '產生草稿與審稿表'; do
     echo "$stage：請求 1 次，失敗 0 次"
 done
@@ -77,7 +88,17 @@ set -eu
 case "$*" in
     "pr list --repo blood-tw/blood.com.tw --state all --head digest/$day "*)
         [ "${scenario:-}" != query_error ] || exit 4
-        if [ -f "$fixture/pr" ]; then echo 17; fi ;;
+        if [ -f "$fixture/pr" ]; then
+            oid=$(git --git-dir="$fixture/remote.git" rev-parse --verify -q "refs/heads/digest/$day" || echo missing)
+            echo "17 ${state:-OPEN} main ${head:-digest/$day} $oid"
+            if [ "${scenario:-}" = race ] && [ -f "$fixture/generated" ]; then
+                git --git-dir="$fixture/remote.git" update-ref "refs/heads/digest/$day" refs/heads/main
+            fi
+        fi ;;
+    "pr edit 17 --repo blood-tw/blood.com.tw --body-file "*)
+        [ -f "$fixture/pr" ] || exit 5
+        for last do :; done
+        cp "$last" "$fixture/pr" ;;
     "pr create --repo blood-tw/blood.com.tw --base main --head digest/$day --title 專案精選日報 $day --body-file "*)
         [ ! -f "$fixture/pr" ] || exit 5
         for last do :; done
@@ -95,7 +116,7 @@ no_publish() {
     [ "$(remote for-each-ref --format='%(refname)' refs/heads)" = refs/heads/main ]
     [ "$(remote rev-parse main)" = "$base" ]
 }
-run() { ./digest/deploy/publish.sh "$day" > "$fixture/log" 2>&1; }
+run() { rm -f "$fixture/generated"; ./digest/deploy/publish.sh "$day" > "$fixture/log" 2>&1; }
 
 scenario=empty run
 grep -Fxq 本日停刊 "$fixture/log"
@@ -125,7 +146,7 @@ run
 [ "$(remote show -s --format=%an "digest/$day")" = 'blood-tw digest bot' ]
 remote show "digest/$day:content/digest-$day.md" > "$fixture/article"
 grep -Fq '[討論區](https://github.com/blood-tw/blood.com.tw/discussions)提出。' "$fixture/article"
-for expected in '- `example/pick`' '1. `example/pick`：可直接試用。' '用語待修：數據' 'example/skip' '官方摘要評估失敗' '請維護者審閱後再合併，合併即上線'; do
+for expected in '- `example/pick`' '1. `example/pick`：可直接試用。' 'what：日曆。' 'why：可匯出。' 'limits：限本機。' '用語待修：數據' 'example/skip' '官方摘要評估失敗' '請維護者審閱後再合併，合併即上線'; do
     grep -Fq -- "$expected" "$fixture/pr"
 done
 [ "$(grep -c '：請求' "$fixture/pr")" = 6 ]
@@ -133,9 +154,37 @@ if grep -Fq -e "$GH_TOKEN" -e '不要放入' "$fixture/pr"; then exit 1; fi
 echo '通過：假遠端分支以 main 為基礎，作者、尾註、PR 標題及內文正確'
 run
 grep -q '遠端已有' "$fixture/log"
+[ ! -f "$fixture/generated" ]
+first=$(remote rev-parse "digest/$day")
+for state in CLOSED MERGED; do
+    export state
+    DIGEST_REPLACE=1 run
+    grep -Eq '已關閉|已合併' "$fixture/log"
+    [ ! -f "$fixture/generated" ]
+done
+unset state
+if head=main DIGEST_REPLACE=1 run; then exit 1; fi
+[ ! -f "$fixture/generated" ]
+mv "$fixture/pr" "$fixture/saved"
+DIGEST_REPLACE=1 run
+[ ! -f "$fixture/generated" ]
+mv "$fixture/saved" "$fixture/pr"
+DIGEST_REPLACE=1 DIGEST_DRY_RUN=1 scenario=replace run
+[ "$(remote rev-parse "digest/$day")" = "$first" ]
+grep -q 'what：日曆' "$fixture/pr"
+DIGEST_REPLACE=1 scenario=replace run
+[ "$(remote rev-parse "digest/$day")" != "$first" ]
+[ "$(remote rev-parse "digest/$day^")" = "$base" ]
+remote show "digest/$day:content/digest-$day.md" | grep -q '內容：replace'
+grep -q 'what：新版日曆' "$fixture/pr"
+if DIGEST_REPLACE=1 scenario=race run; then exit 1; fi
+[ "$(remote rev-parse "digest/$day")" = "$base" ]
+grep -q 'what：新版日曆' "$fixture/pr"
+echo '通過：僅重做同分支的開啟中 PR，試跑不更新，遠端並行變更受 lease 保護'
 remote update-ref -d "refs/heads/digest/$day"
 run
 grep -q '已有 PR #17' "$fixture/log"
+[ ! -f "$fixture/generated" ]
 [ "$(remote rev-parse main)" = "$base" ]
 [ "$(git branch --show-current)" = daily-digest ]
 [ -z "$(git status --porcelain)" ]
